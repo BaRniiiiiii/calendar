@@ -107,8 +107,24 @@ public partial class MainWindow : Window
         Shell.Background = Glass(dark ? "#28151B18" : "#28FFFFFF"); Shell.BorderBrush = Brushes.Transparent;
         Root.RowDefinitions.Add(new() { Height = GridLength.Auto }); Root.RowDefinitions.Add(new() { Height = new(1, GridUnitType.Star) });
         var header = new DockPanel { Margin = new(0, 0, 0, 18), LastChildFill = true };
-        header.MouseLeftButtonDown += (_, e) => { if (e.OriginalSource is TextBlock) DragMove(); };
-        var nav = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right, MaxWidth = 650 };
+        header.Background = Brushes.Transparent;
+        var titleBar = Card(header, new(14));
+        titleBar.PreviewMouseLeftButtonDown += (_, e) => {
+            DependencyObject? source = e.OriginalSource as DependencyObject;
+            while (source != null && source != titleBar)
+            {
+                if (source is System.Windows.Controls.Primitives.ButtonBase or TextBox or ComboBox or DatePicker) return;
+                source = source is Visual ? VisualTreeHelper.GetParent(source) : LogicalTreeHelper.GetParent(source);
+            }
+            if (e.ClickCount == 2) ToggleMaximize();
+            else if (e.ButtonState == MouseButtonState.Pressed)
+            {
+                if (WindowState == WindowState.Maximized) WindowState = WindowState.Normal;
+                DragMove();
+            }
+            e.Handled = true;
+        };
+        var nav = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right, MaxWidth = 690 };
         nav.Children.Add(Button("‹", () => datePicker.SelectedDate = day.AddDays(-1)));
         nav.Children.Add(datePicker); nav.Children.Add(Button("›", () => datePicker.SelectedDate = day.AddDays(1)));
         nav.Children.Add(Button("Сьогодні", () => datePicker.SelectedDate = DateTime.Today, true));
@@ -118,10 +134,13 @@ public partial class MainWindow : Window
         appearance.ToolTip = "Меню вигляду та прозорості";
         appearance.Click += (_, _) => ShowAppearanceMenu(appearance);
         nav.Children.Add(appearance);
-        nav.Children.Add(Button("—", () => WindowState = WindowState.Minimized)); nav.Children.Add(Button("×", Close, true));
+        var minimize = Button("—", () => WindowState = WindowState.Minimized); minimize.ToolTip = "Згорнути";
+        var maximize = Button("□", ToggleMaximize); maximize.ToolTip = "Розгорнути / відновити";
+        var close = Button("×", Close, true); close.ToolTip = "Закрити";
+        nav.Children.Add(minimize); nav.Children.Add(maximize); nav.Children.Add(close);
         DockPanel.SetDock(nav, Dock.Right); header.Children.Add(nav);
         var titles = new StackPanel(); titles.Children.Add(Text("МІЙ РОБОЧИЙ ДЕНЬ", 11)); heading.Foreground = Ink; titles.Children.Add(heading);
-        titles.Children.Add(Text("Збережено на цьому комп’ютері", 12)); header.Children.Add(titles); Root.Children.Add(Card(header, new(14)));
+        titles.Children.Add(Text("Збережено на цьому комп’ютері", 12)); header.Children.Add(titles); Root.Children.Add(titleBar);
         var body = new Grid { Margin = new(0, 18, 0, 0) }; body.ColumnDefinitions.Add(new() { Width = new(350) }); body.ColumnDefinitions.Add(new() { Width = new(14) }); body.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) }); Grid.SetRow(body, 1); Root.Children.Add(body);
         var formScroll = new ScrollViewer { Content = editors, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
         body.Children.Add(Card(formScroll));
@@ -130,6 +149,12 @@ public partial class MainWindow : Window
         warning.Foreground = Muted; Grid.SetRow(warning, 2); calendar.Children.Add(warning);
         var right = Card(calendar); Grid.SetColumn(right, 2); body.Children.Add(right);
         BuildEditors();
+    }
+
+    void ToggleMaximize()
+    {
+        if (WindowState == WindowState.Maximized) WindowState = WindowState.Normal;
+        else { MaxHeight = SystemParameters.WorkArea.Height; MaxWidth = SystemParameters.WorkArea.Width; WindowState = WindowState.Maximized; }
     }
 
     void BuildEditors()
