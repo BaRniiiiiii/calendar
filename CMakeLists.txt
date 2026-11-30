@@ -12,3 +12,6 @@ target_include_directories(sqlite3 PUBLIC ${sqlite3_SOURCE_DIR})
 add_executable(CalendarDesktop WIN32 main.cpp)
 target_link_libraries(CalendarDesktop PRIVATE sqlite3 comctl32 shell32 ole32)
 target_compile_definitions(CalendarDesktop PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN)
+
+target_compile_options(CalendarDesktop PRIVATE /utf-8)
+
