@@ -1,13 +1,9 @@
-# Daily Planner
+# Daily Planner — Windows app
 
-A standalone daily planner for desktop browsers. No build step or dependencies are required.
+Native Windows desktop planner in C++ (Win32) with SQLite history. Plans are stored by date in `%LOCALAPPDATA%\DailyPlanner\planner.db` and remain available when you switch to past days.
 
-## Run locally
+## Build in Visual Studio 2022
 
-Open `index.html` in a browser.
+Install the **Desktop development with C++** workload and CMake tools. Open this repository folder in Visual Studio. Choose x64 and build `CalendarDesktop`. On first configure CMake downloads the official SQLite amalgamation and compiles it into the app.
 
-Plans are stored in the browser's local storage, separately by date. They stay on this computer and are not included in the repository.
-
-## Publish with GitHub Pages
-
-In the repository settings, enable GitHub Pages for the `main` branch and the root folder. The planner will then be available at the Pages URL for this repository.
+The current desktop build supports date selection, tasks/meetings with time ranges and priority, completion, deletion, and a persistent local database.
