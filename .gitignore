@@ -1,0 +1,6 @@
+*.db
+*.db-shm
+*.db-wal
+.vs/
+out/
+build/
