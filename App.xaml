@@ -59,12 +59,35 @@
         <Setter Property="Template">
           <Setter.Value>
             <ControlTemplate TargetType="Button">
-              <Border x:Name="border" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="8">
+              <Border x:Name="border" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="8" RenderTransformOrigin="0.5,0.5">
+                <Border.RenderTransform><ScaleTransform x:Name="buttonScale" ScaleX="1" ScaleY="1" /></Border.RenderTransform>
+                <VisualStateManager.VisualStateGroups>
+                  <VisualStateGroup x:Name="CommonStates">
+                    <VisualStateGroup.Transitions><VisualTransition GeneratedDuration="0:0:0.14"><VisualTransition.GeneratedEasingFunction><CubicEase EasingMode="EaseOut" /></VisualTransition.GeneratedEasingFunction></VisualTransition></VisualStateGroup.Transitions>
+                    <VisualState x:Name="Normal"><Storyboard>
+                      <DoubleAnimation Storyboard.TargetName="buttonScale" Storyboard.TargetProperty="ScaleX" To="1" Duration="0" />
+                      <DoubleAnimation Storyboard.TargetName="buttonScale" Storyboard.TargetProperty="ScaleY" To="1" Duration="0" />
+                      <DoubleAnimation Storyboard.TargetName="border" Storyboard.TargetProperty="Opacity" To="1" Duration="0" />
+                    </Storyboard></VisualState>
+                    <VisualState x:Name="MouseOver"><Storyboard>
+                      <DoubleAnimation Storyboard.TargetName="buttonScale" Storyboard.TargetProperty="ScaleX" To="1.035" Duration="0" />
+                      <DoubleAnimation Storyboard.TargetName="buttonScale" Storyboard.TargetProperty="ScaleY" To="1.035" Duration="0" />
+                      <DoubleAnimation Storyboard.TargetName="border" Storyboard.TargetProperty="Opacity" To="1" Duration="0" />
+                    </Storyboard></VisualState>
+                    <VisualState x:Name="Pressed"><Storyboard>
+                      <DoubleAnimation Storyboard.TargetName="buttonScale" Storyboard.TargetProperty="ScaleX" To="0.97" Duration="0" />
+                      <DoubleAnimation Storyboard.TargetName="buttonScale" Storyboard.TargetProperty="ScaleY" To="0.97" Duration="0" />
+                    </Storyboard></VisualState>
+                    <VisualState x:Name="Disabled"><Storyboard>
+                      <DoubleAnimation Storyboard.TargetName="buttonScale" Storyboard.TargetProperty="ScaleX" To="1" Duration="0" />
+                      <DoubleAnimation Storyboard.TargetName="buttonScale" Storyboard.TargetProperty="ScaleY" To="1" Duration="0" />
+                      <DoubleAnimation Storyboard.TargetName="border" Storyboard.TargetProperty="Opacity" To="0.45" Duration="0" />
+                    </Storyboard></VisualState>
+                  </VisualStateGroup>
+                </VisualStateManager.VisualStateGroups>
                 <ContentPresenter Margin="{TemplateBinding Padding}" HorizontalAlignment="Center" VerticalAlignment="Center" RecognizesAccessKey="True" />
               </Border>
               <ControlTemplate.Triggers>
-                <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="border" Property="Opacity" Value="0.88" /></Trigger>
-                <Trigger Property="IsPressed" Value="True"><Setter TargetName="border" Property="Opacity" Value="0.72" /></Trigger>
                 <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="border" Property="BorderBrush" Value="#E7D6E0" /></Trigger>
                 <Trigger Property="IsEnabled" Value="False"><Setter TargetName="border" Property="Opacity" Value="0.45" /></Trigger>
               </ControlTemplate.Triggers>
