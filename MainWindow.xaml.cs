@@ -58,7 +58,6 @@ public partial class MainWindow : Window
             database.SetSetting("transparency", transparency.ToString(CultureInfo.InvariantCulture));
         };
         content.Children.Add(slider);
-        content.Children.Add(Text("Ліворуч — щільніше, праворуч — прозоріше. Текст і кнопки залишаються чіткими.", 12));
         var reset = Button("Повернути 65%", () => slider.Value = 65); content.Children.Add(reset);
         menu.Items.Add(new MenuItem { Header = content, StaysOpenOnClick = true });
         menu.IsOpen = true;
@@ -68,6 +67,7 @@ public partial class MainWindow : Window
     {
         InitializeComponent();
         dark = database.GetSetting("theme") != "light";
+        SourceInitialized += (_, _) => GlassBackdrop.Apply(this, dark);
         if (double.TryParse(database.GetSetting("transparency"), NumberStyles.Float, CultureInfo.InvariantCulture, out double savedTransparency)) transparency = Math.Clamp(savedTransparency, 0, 95);
         calendarScroll.Content = timeline;
         datePicker.SelectedDateChanged += (_, _) => { if (datePicker.SelectedDate is DateTime next && next.Date != day) { Persist(); day = next.Date; plan = database.LoadDay(day); BuildEditors(); Replan(); } };
@@ -105,10 +105,14 @@ public partial class MainWindow : Window
             if (reused.Parent is Panel parent) parent.Children.Remove(reused);
         Root.Children.Clear(); Root.RowDefinitions.Clear(); Root.ColumnDefinitions.Clear();
         Shell.Background = Glass(dark ? "#28151B18" : "#28FFFFFF"); Shell.BorderBrush = Brushes.Transparent;
+        datePicker.Foreground = Ink; datePicker.Background = Glass(dark ? "#4823292D" : "#55FFFFFF");
         Root.RowDefinitions.Add(new() { Height = GridLength.Auto }); Root.RowDefinitions.Add(new() { Height = new(1, GridUnitType.Star) });
-        var header = new DockPanel { Margin = new(0, 0, 0, 18), LastChildFill = true };
+        GlassBackdrop.Apply(this, dark);
+        var header = new DockPanel { LastChildFill = true };
+        var headerRows = new StackPanel();
+        headerRows.Children.Add(header);
         header.Background = Brushes.Transparent;
-        var titleBar = Card(header, new(14));
+        var titleBar = Card(headerRows, new(14));
         titleBar.PreviewMouseLeftButtonDown += (_, e) => {
             DependencyObject? source = e.OriginalSource as DependencyObject;
             while (source != null && source != titleBar)
@@ -124,23 +128,31 @@ public partial class MainWindow : Window
             }
             e.Handled = true;
         };
-        var nav = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right, MaxWidth = 690 };
+        var nav = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Left, Margin = new(0, 14, 0, 0) };
         nav.Children.Add(Button("‹", () => datePicker.SelectedDate = day.AddDays(-1)));
         nav.Children.Add(datePicker); nav.Children.Add(Button("›", () => datePicker.SelectedDate = day.AddDays(1)));
         nav.Children.Add(Button("Сьогодні", () => datePicker.SelectedDate = DateTime.Today, true));
         nav.Children.Add(Button("Завтра", () => datePicker.SelectedDate = DateTime.Today.AddDays(1)));
         nav.Children.Add(Button(dark ? "Світла тема" : "Темна тема", () => { dark = !dark; database.SetSetting("theme", dark ? "dark" : "light"); BuildWindow(); DrawCalendar(); }));
-        var appearance = Button("☰", () => { });
+        Button? appearance = null;
+        appearance = Button("☰ Вигляд", () => ShowAppearanceMenu(appearance!));
         appearance.ToolTip = "Меню вигляду та прозорості";
-        appearance.Click += (_, _) => ShowAppearanceMenu(appearance);
         nav.Children.Add(appearance);
         var minimize = Button("—", () => WindowState = WindowState.Minimized); minimize.ToolTip = "Згорнути";
         var maximize = Button("□", ToggleMaximize); maximize.ToolTip = "Розгорнути / відновити";
         var close = Button("×", Close, true); close.ToolTip = "Закрити";
-        nav.Children.Add(minimize); nav.Children.Add(maximize); nav.Children.Add(close);
-        DockPanel.SetDock(nav, Dock.Right); header.Children.Add(nav);
-        var titles = new StackPanel(); titles.Children.Add(Text("МІЙ РОБОЧИЙ ДЕНЬ", 11)); heading.Foreground = Ink; titles.Children.Add(heading);
-        titles.Children.Add(Text("Збережено на цьому комп’ютері", 12)); header.Children.Add(titles); Root.Children.Add(titleBar);
+        var controls = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Top };
+        foreach (var control in new[] { minimize, maximize, close })
+        {
+            control.Width = 40; control.Height = 34; control.MinWidth = 40;
+            control.Background = Brush(control == close ? "#E7D6E0" : "#353B3B");
+            control.Foreground = control == close ? Brush("#302932") : Brushes.White;
+            control.Padding = new(0); controls.Children.Add(control);
+        }
+        DockPanel.SetDock(controls, Dock.Right); header.Children.Add(controls);
+        headerRows.Children.Add(nav);
+        header.Children.Add(new Border { Background = Brushes.Transparent, MinHeight = 34, MinWidth = 180 });
+        Root.Children.Add(titleBar);
         var body = new Grid { Margin = new(0, 18, 0, 0) }; body.ColumnDefinitions.Add(new() { Width = new(350) }); body.ColumnDefinitions.Add(new() { Width = new(14) }); body.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) }); Grid.SetRow(body, 1); Root.Children.Add(body);
         var formScroll = new ScrollViewer { Content = editors, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
         body.Children.Add(Card(formScroll));
@@ -164,7 +176,7 @@ public partial class MainWindow : Window
         var hours = new Grid(); hours.ColumnDefinitions.Add(new()); hours.ColumnDefinitions.Add(new());
         var a = Labeled("Початок роботи", Field(plan.Start, x => plan.Start = x, "Початок роботи"));
         var b = Labeled("Завершення роботи", Field(plan.End, x => plan.End = x, "Завершення роботи")); Grid.SetColumn(b, 1); hours.Children.Add(a); hours.Children.Add(b); editors.Children.Add(hours);
-        var pauses = new CheckBox { Content = "Короткі паузи після інтенсивних задач", IsChecked = plan.BreakMinutes > 0, Foreground = Ink, Margin = new(0, 8, 0, 12) };
+        var pauses = new CheckBox { Content = "Паузи 5 хв", IsChecked = plan.BreakMinutes > 0, Foreground = Ink, Margin = new(0, 8, 0, 12) };
         pauses.Click += (_, _) => { plan.BreakMinutes = pauses.IsChecked == true ? 5 : 0; Persist(); Replan(); }; editors.Children.Add(pauses);
         editors.Children.Add(Text("Наради", 17));
         foreach (var item in plan.Items.Where(x => x.Meeting).ToList()) AddEditor(item);
@@ -215,7 +227,8 @@ public partial class MainWindow : Window
         }
         var times = new Grid(); times.ColumnDefinitions.Add(new()); times.ColumnDefinitions.Add(new());
         var from = Labeled("Час початку", fromBox); var to = Labeled("Час завершення", toBox); Grid.SetColumn(to, 1); times.Children.Add(from); times.Children.Add(to); p.Children.Add(times);
-        p.Children.Add(Text("Порожній час — автоматичне розміщення.", 12));
+        fromBox.ToolTip = "Залиште порожнім для автоматичного розміщення";
+        toBox.ToolTip = fromBox.ToolTip;
         var error = Text("", 12); p.Children.Add(error);
         p.Children.Add(Button("Зберегти", () => {
             int d = item.Duration;
@@ -227,7 +240,7 @@ public partial class MainWindow : Window
         return window.ShowDialog() == true;
     }
 
-    void Persist() { database.SaveDay(day, plan); status.Text = "Збережено"; }
+    void Persist() { database.SaveDay(day, plan); status.Text = ""; }
     void Replan()
     {
         schedule = PlannerEngine.Build(plan, day, DateTime.Now); Persist(); DrawCalendar();
