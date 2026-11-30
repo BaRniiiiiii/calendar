@@ -26,7 +26,7 @@ public partial class MainWindow : Window
     Schedule schedule = new(new(), new(), new());
     Brush Ink => Brush(dark ? "#F7EEE5" : "#302932");
     Brush Muted => Brush(dark ? "#BBB0BA" : "#695F68");
-    Brush Panel => Brush(dark ? "#202027" : "#ECE3E9");
+    Brush Panel => Brush(dark ? "#381C2522" : "#48FFFFFF");
     static Brush Brush(string color) => (Brush)new BrushConverter().ConvertFromString(color)!;
 
     public MainWindow()
@@ -42,7 +42,7 @@ public partial class MainWindow : Window
         Closing += (_, _) => { timer.Stop(); Persist(); };
     }
 
-    TextBlock Text(string value, double size = 14) => new() { Text = value, FontSize = size, Foreground = Ink, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
+    TextBlock Text(string value, double size = 14) => new() { Text = value, FontSize = size, Foreground = Ink, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center, Effect = dark ? new System.Windows.Media.Effects.DropShadowEffect { BlurRadius = 4, ShadowDepth = 1, Opacity = .7 } : null };
     Button Button(string label, Action action, bool pink = false)
     {
         var b = new Button { Content = label, Style = (Style)FindResource("PillButton"), Background = Brush(pink ? "#E7D6E0" : "#7FA88A"), Foreground = Brush("#29232C"), BorderBrush = Brushes.Transparent, MinHeight = 32, MinWidth = label.Length * 7 + 22, Padding = new(10, 5, 10, 5), Margin = new(3) };
@@ -50,10 +50,10 @@ public partial class MainWindow : Window
         return b;
     }
 
-    Border Card(UIElement content, Thickness? padding = null) => new() { Background = Panel, BorderBrush = Brush(dark ? "#45404B" : "#C6B6C2"), BorderThickness = new(1), CornerRadius = new(14), Padding = padding ?? new(16), Child = content };
+    Border Card(UIElement content, Thickness? padding = null) => new() { Background = Panel, BorderBrush = Brush(dark ? "#55DDD5DC" : "#55736570"), BorderThickness = new(1), CornerRadius = new(14), Padding = padding ?? new(16), Child = content };
     TextBox Field(string value, Action<string> update, string label)
     {
-        var box = new TextBox { Text = value, MinHeight = 34, Background = Brush(dark ? "#292630" : "#FFF9FC"), Foreground = Ink, ToolTip = label, Margin = new(0, 4, 0, 7) };
+        var box = new TextBox { Text = value, MinHeight = 34, Background = Brush(dark ? "#28252D29" : "#55FFF9FC"), Foreground = Ink, ToolTip = label, Margin = new(0, 4, 0, 7) };
         System.Windows.Automation.AutomationProperties.SetName(box, label);
         box.LostKeyboardFocus += (_, _) => { update(box.Text.Trim()); Persist(); Replan(); };
         return box;
@@ -68,7 +68,7 @@ public partial class MainWindow : Window
         foreach (var reused in new FrameworkElement[] { datePicker, heading, summary, warning, calendarScroll })
             if (reused.Parent is Panel parent) parent.Children.Remove(reused);
         Root.Children.Clear(); Root.RowDefinitions.Clear(); Root.ColumnDefinitions.Clear();
-        Shell.Background = Brush(dark ? "#E615151C" : "#E6F5EDF2"); Shell.BorderBrush = Brush(dark ? "#504652" : "#C7BAC4");
+        Shell.Background = Brush(dark ? "#28151B18" : "#28FFFFFF"); Shell.BorderBrush = Brushes.Transparent;
         Root.RowDefinitions.Add(new() { Height = GridLength.Auto }); Root.RowDefinitions.Add(new() { Height = new(1, GridUnitType.Star) });
         var header = new DockPanel { Margin = new(0, 0, 0, 18), LastChildFill = true };
         header.MouseLeftButtonDown += (_, e) => { if (e.OriginalSource is TextBlock) DragMove(); };
@@ -81,12 +81,12 @@ public partial class MainWindow : Window
         nav.Children.Add(Button("—", () => WindowState = WindowState.Minimized)); nav.Children.Add(Button("×", Close, true));
         DockPanel.SetDock(nav, Dock.Right); header.Children.Add(nav);
         var titles = new StackPanel(); titles.Children.Add(Text("МІЙ РОБОЧИЙ ДЕНЬ", 11)); heading.Foreground = Ink; titles.Children.Add(heading);
-        titles.Children.Add(Text("План зберігається окремо для кожного дня.", 12)); header.Children.Add(titles); Root.Children.Add(header);
-        var body = new Grid(); body.ColumnDefinitions.Add(new() { Width = new(370) }); body.ColumnDefinitions.Add(new() { Width = new(18) }); body.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) }); Grid.SetRow(body, 1); Root.Children.Add(body);
+        titles.Children.Add(Text("Збережено на цьому комп’ютері", 12)); header.Children.Add(titles); Root.Children.Add(Card(header, new(14)));
+        var body = new Grid { Margin = new(0, 18, 0, 0) }; body.ColumnDefinitions.Add(new() { Width = new(350) }); body.ColumnDefinitions.Add(new() { Width = new(14) }); body.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) }); Grid.SetRow(body, 1); Root.Children.Add(body);
         var formScroll = new ScrollViewer { Content = editors, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
         body.Children.Add(Card(formScroll));
         var calendar = new Grid(); calendar.RowDefinitions.Add(new() { Height = GridLength.Auto }); calendar.RowDefinitions.Add(new() { Height = new(1, GridUnitType.Star) }); calendar.RowDefinitions.Add(new() { Height = GridLength.Auto });
-        summary.Foreground = Muted; calendar.Children.Add(summary); Grid.SetRow(calendarScroll, 1); calendar.Children.Add(calendarScroll);
+        summary.Foreground = Ink; summary.FontSize = 18; calendar.Children.Add(summary); Grid.SetRow(calendarScroll, 1); calendar.Children.Add(calendarScroll);
         warning.Foreground = Muted; Grid.SetRow(warning, 2); calendar.Children.Add(warning);
         var right = Card(calendar); Grid.SetColumn(right, 2); body.Children.Add(right);
         BuildEditors();
@@ -95,7 +95,7 @@ public partial class MainWindow : Window
     void BuildEditors()
     {
         editors.Children.Clear(); heading.Text = day == DateTime.Today ? "План на сьогодні" : $"План на {day:dd.MM.yyyy}";
-        editors.Children.Add(Text("Параметри дня", 18));
+        editors.Children.Add(Text("Ваші справи", 22));
         var hours = new Grid(); hours.ColumnDefinitions.Add(new()); hours.ColumnDefinitions.Add(new());
         var a = Labeled("Початок роботи", Field(plan.Start, x => plan.Start = x, "Початок роботи"));
         var b = Labeled("Завершення роботи", Field(plan.End, x => plan.End = x, "Завершення роботи")); Grid.SetColumn(b, 1); hours.Children.Add(a); hours.Children.Add(b); editors.Children.Add(hours);
@@ -104,38 +104,62 @@ public partial class MainWindow : Window
         editors.Children.Add(Text("Наради", 17));
         foreach (var item in plan.Items.Where(x => x.Meeting).ToList()) AddEditor(item);
         editors.Children.Add(Button("＋ Додати нараду", () => NewItem(true)));
-        editors.Children.Add(new Border { Height = 15 }); editors.Children.Add(Text("Задачі на цей день", 17));
+        editors.Children.Add(new Border { Height = 22 }); editors.Children.Add(Text("Задачі на сьогодні", 19));
         foreach (var item in plan.Items.Where(x => !x.Meeting).ToList()) AddEditor(item);
         editors.Children.Add(Button("＋ Додати задачу", () => NewItem(false)));
-        editors.Children.Add(Text("Порожній час — автоматичний розподіл. Початок і завершення — фіксований час.", 12));
-        editors.Children.Add(Button("Скласти / оновити план", () => { Keyboard.ClearFocus(); Persist(); Replan(); }, true));
+        editors.Children.Add(Button("Оновити розклад", () => { Keyboard.ClearFocus(); Persist(); Replan(); }, true));
         status.Foreground = Muted; editors.Children.Add(status);
     }
 
     void NewItem(bool meeting)
     {
-        plan.Items.Add(new() { Meeting = meeting, Title = meeting ? "Нарада" : "", From = meeting ? "10:00" : "", To = meeting ? "10:30" : "" });
-        Persist(); BuildEditors(); Replan();
+        var item = new WorkItem { Meeting = meeting, Title = meeting ? "Нарада" : "", From = meeting ? "10:00" : "", To = meeting ? "10:30" : "" };
+        if (EditItem(item)) { plan.Items.Add(item); Persist(); BuildEditors(); Replan(); }
     }
     void AddEditor(WorkItem item)
     {
+        var row = new Grid { Margin = new(0, 0, 0, 0) };
+        row.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
+        row.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        row.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        var label = new StackPanel(); label.Children.Add(Text(item.Meeting ? $"{item.From} — {item.To}" : item.Title));
+        if (!item.Meeting) label.Children.Add(Text(item.Done ? $"✓ Виконано · {item.Actual} хв" : $"{item.Duration} хв · {item.Priority}", 11));
+        row.Children.Add(label);
+        var edit = Button("✎", () => { if (EditItem(item)) { Persist(); BuildEditors(); Replan(); } });
+        Grid.SetColumn(edit, 1); row.Children.Add(edit);
+        var delete = Button(item.Done ? "↶" : "×", () => { if (item.Done) item.Done = false; else plan.Items.Remove(item); Persist(); BuildEditors(); Replan(); }, true);
+        Grid.SetColumn(delete, 2); row.Children.Add(delete);
+        var compact = Card(row, new(10, 8, 6, 8)); compact.Margin = new(0, 7, 0, 0); compact.BorderBrush = Brush(item.Priority == "Високий" ? "#99E7D6E0" : "#997FA88A");
+        compact.Background = Brush(item.Priority == "Високий" ? "#38E7D6E0" : "#347FA88A"); editors.Children.Add(compact);
+    }
+
+    bool EditItem(WorkItem item)
+    {
+        var window = new Window { Owner = this, Title = item.Meeting ? "Нарада" : "Редагування задачі", Width = 440, Height = 480, WindowStartupLocation = WindowStartupLocation.CenterOwner, Background = Brush(dark ? "#25272B" : "#F7EEF4"), Foreground = Ink, ResizeMode = ResizeMode.NoResize };
         var p = new StackPanel();
-        p.Children.Add(Field(item.Title, x => { bool fresh = item.Title.Length == 0; item.Title = x; if (fresh && !item.Meeting) { item.Duration = PlannerEngine.Estimate(x); item.Priority = PlannerEngine.Priority(x); Dispatcher.BeginInvoke(BuildEditors); } }, "Назва справи"));
+        var title = new TextBox { Text = item.Title, MinHeight = 38 };
+        var duration = new TextBox { Text = item.Duration.ToString(), MinHeight = 38 };
+        var priorities = new ComboBox { ItemsSource = new[] { "Високий", "Середній", "Низький" }, SelectedItem = item.Priority, MinHeight = 36 };
+        var fromBox = new TextBox { Text = item.From, MinHeight = 38 };
+        var toBox = new TextBox { Text = item.To, MinHeight = 38 };
+        p.Children.Add(Labeled("Назва", title));
+        title.LostKeyboardFocus += (_, _) => { if (item.Title.Length == 0 && !item.Meeting) { duration.Text = PlannerEngine.Estimate(title.Text).ToString(); priorities.SelectedItem = PlannerEngine.Priority(title.Text); } };
         if (!item.Meeting)
         {
-            p.Children.Add(Labeled("Тривалість, хв", Field(item.Duration.ToString(), x => { if (int.TryParse(x, out int d) && d > 0 && d <= 1440) item.Duration = d; }, "Тривалість")));
-            var priorities = new ComboBox { ItemsSource = new[] { "Високий", "Середній", "Низький" }, SelectedItem = item.Priority, MinHeight = 32, Margin = new(0, 2, 0, 8) };
-            priorities.SelectionChanged += (_, _) => { item.Priority = priorities.SelectedItem?.ToString() ?? "Середній"; Persist(); Replan(); }; p.Children.Add(Labeled("Пріоритет", priorities));
+            p.Children.Add(Labeled("Тривалість, хв", duration)); p.Children.Add(Labeled("Пріоритет", priorities));
         }
         var times = new Grid(); times.ColumnDefinitions.Add(new()); times.ColumnDefinitions.Add(new());
-        var from = Labeled("Час початку", Field(item.From, x => { item.From = x; item.Pinned = null; }, "Час початку справи"));
-        var to = Labeled("Час завершення", Field(item.To, x => { item.To = x; item.Pinned = null; }, "Час завершення справи")); Grid.SetColumn(to, 1); times.Children.Add(from); times.Children.Add(to); p.Children.Add(times);
-        var actions = new WrapPanel();
-        actions.Children.Add(Button("× Видалити", () => { plan.Items.Remove(item); Persist(); BuildEditors(); Replan(); }, true));
-        if (item.Done) actions.Children.Add(Button("↶ Повернути", () => { item.Done = false; Persist(); BuildEditors(); Replan(); }));
-        else if (!item.Meeting) actions.Children.Add(Button("↑ Вище", () => { int i = plan.Items.IndexOf(item); if (i > 0) { plan.Items.RemoveAt(i); plan.Items.Insert(i - 1, item); } Persist(); BuildEditors(); Replan(); }));
-        p.Children.Add(actions);
-        var card = Card(p, new(10)); card.Margin = new(0, 8, 3, 8); card.BorderBrush = Brush(item.Priority == "Високий" ? "#E7D6E0" : "#7FA88A"); card.Opacity = item.Done ? .6 : 1; editors.Children.Add(card);
+        var from = Labeled("Час початку", fromBox); var to = Labeled("Час завершення", toBox); Grid.SetColumn(to, 1); times.Children.Add(from); times.Children.Add(to); p.Children.Add(times);
+        p.Children.Add(Text("Порожній час — автоматичне розміщення.", 12));
+        var error = Text("", 12); p.Children.Add(error);
+        p.Children.Add(Button("Зберегти", () => {
+            int d = item.Duration;
+            if (string.IsNullOrWhiteSpace(title.Text) || (!item.Meeting && (!int.TryParse(duration.Text, out d) || d <= 0))) { error.Text = "Вкажіть назву й додатну тривалість."; return; }
+            if ((fromBox.Text.Length > 0 || toBox.Text.Length > 0 || item.Meeting) && (PlannerEngine.Minutes(fromBox.Text) is not int a || PlannerEngine.Minutes(toBox.Text) is not int b || b <= a)) { error.Text = "Вкажіть коректні початок і завершення (09:00)."; return; }
+            item.Title = title.Text.Trim(); item.Duration = d; item.Priority = priorities.SelectedItem?.ToString() ?? "Середній"; item.From = fromBox.Text.Trim(); item.To = toBox.Text.Trim(); item.Pinned = null; window.DialogResult = true;
+        }, true));
+        p.Margin = new(22); window.Content = p;
+        return window.ShowDialog() == true;
     }
 
     void Persist() { database.SaveDay(day, plan); status.Text = "Збережено"; }
@@ -168,7 +192,7 @@ public partial class MainWindow : Window
         for (int i = 1; i < axis.Count; i++)
         {
             var (t, _) = axis[i]; double y = axis[i - 1].y + Math.Max(15, (t - axis[i - 1].time) * 2.5);
-            foreach (var block in schedule.Blocks.Where(x => x.End == t && x.Start >= start)) y = Math.Max(y, YKnown(block.Start, i) + 145 + Math.Ceiling(block.Item.Title.Length / Math.Max(10, (width - 90) / 9)) * 22);
+            foreach (var block in schedule.Blocks.Where(x => x.End == t && x.Start >= start)) y = Math.Max(y, YKnown(block.Start, i) + 82 + Math.Ceiling(block.Item.Title.Length / Math.Max(10, (width - 310) / 9)) * 22);
             axis[i] = (t, y);
         }
         double YKnown(int t, int count) { for (int j = 0; j < count; j++) if (axis[j].time == t) return axis[j].y; return 0; }
@@ -182,20 +206,23 @@ public partial class MainWindow : Window
         var visible = schedule.Blocks.Where(x => x.End > start && x.Start < end).ToList();
         foreach (var block in visible)
         {
-            var item = block.Item; var body = new StackPanel();
-            body.Children.Add(Text(item.Title, 14));
-            body.Children.Add(Text($"{PlannerEngine.Clock(block.Start)}–{PlannerEngine.Clock(block.End)} · {block.End - block.Start} хв · {(item.Meeting ? "Нарада" : item.Priority)}", 11));
+            var item = block.Item; var body = new StackPanel(); var row = new DockPanel();
+            body.Children.Add(Text(item.Title, 17));
+            body.Children.Add(Text($"{PlannerEngine.Clock(block.Start)}–{PlannerEngine.Clock(block.End)} · {block.End - block.Start} хв · {(item.Meeting ? "Нарада" : item.Priority)}", 12));
             if (!item.Meeting)
             {
                 var buttons = new WrapPanel();
                 buttons.Children.Add(Button("✓ Виконано", () => Finish(item, block)));
                 buttons.Children.Add(Button("Ще часу", () => { var value = Ask("Додатково хвилин", "10"); if (int.TryParse(value, out int n) && n > 0) { item.Duration += n; item.From = ""; item.To = ""; item.Pinned = null; Persist(); BuildEditors(); Replan(); } }, true));
-                body.Children.Add(buttons);
+                if (width > 530) { DockPanel.SetDock(buttons, Dock.Right); buttons.VerticalAlignment = VerticalAlignment.Center; buttons.Margin = new(12, 0, 0, 0); row.Children.Add(buttons); }
+                else body.Children.Add(buttons);
             }
             var overlaps = visible.Where(b => b.Start < block.End && b.End > block.Start).ToList(); int columns = Math.Max(1, overlaps.Count); int column = overlaps.IndexOf(block);
             double cardWidth = (width - 58) / columns - 4;
-            var card = Card(body, new(10)); card.Background = Brush(dark ? (item.Meeting ? "#37313E" : item.Priority == "Високий" ? "#42343F" : "#2D3D35") : (item.Meeting ? "#D4C9D4" : item.Priority == "Високий" ? "#E7D6E0" : "#B9CFBE"));
-            card.Width = Math.Max(110, cardWidth); card.MinHeight = 90; card.Height = Math.Max(100, Y(Math.Min(end, block.End)) - Y(Math.Max(start, block.Start)) - 6);
+            row.Children.Add(body);
+            var card = Card(row, new(12)); card.Background = Brush(dark ? (item.Meeting ? "#3823292D" : item.Priority == "Високий" ? "#55E7D6E0" : "#487FA88A") : (item.Meeting ? "#48FFFFFF" : item.Priority == "Високий" ? "#65E7D6E0" : "#657FA88A"));
+            card.BorderBrush = Brush(item.Priority == "Високий" ? "#A0E7D6E0" : "#907FA88A");
+            card.Width = Math.Max(110, cardWidth); card.MinHeight = 80; card.Height = Math.Max(80, Y(Math.Min(end, block.End)) - Y(Math.Max(start, block.Start)) - 6);
             Canvas.SetTop(card, Y(Math.Max(start, block.Start)) + 5); Canvas.SetLeft(card, 54 + column * (cardWidth + 4));
             card.ToolTip = item.Title + "\nПеретягніть для зміни часу. Подвійний клік — редагування.";
             Point origin = new(); bool armed = false;
@@ -247,6 +274,6 @@ public partial class MainWindow : Window
     }
     void EditDialog(WorkItem item)
     {
-        var value = Ask("Назва задачі", item.Title); if (!string.IsNullOrWhiteSpace(value)) { item.Title = value.Trim(); Persist(); BuildEditors(); Replan(); }
+        if (EditItem(item)) { Persist(); BuildEditors(); Replan(); }
     }
 }
