@@ -13,6 +13,8 @@ public partial class MainWindow : Window
     DayPlan plan = new();
     DateTime day = DateTime.Today;
     bool dark = true;
+    double transparency = 65;
+    readonly Dictionary<string, SolidColorBrush> glassBrushes = new();
     readonly StackPanel editors = new();
     readonly Canvas timeline = new();
     readonly TextBlock warning = new() { TextWrapping = TextWrapping.Wrap, FontSize = 12, Margin = new(0, 12, 0, 0) };
@@ -26,13 +28,47 @@ public partial class MainWindow : Window
     Schedule schedule = new(new(), new(), new());
     Brush Ink => Brush(dark ? "#F7EEE5" : "#302932");
     Brush Muted => Brush(dark ? "#BBB0BA" : "#695F68");
-    Brush Panel => Brush(dark ? "#381C2522" : "#48FFFFFF");
+    Brush Panel => Glass(dark ? "#381C2522" : "#48FFFFFF");
     static Brush Brush(string color) => (Brush)new BrushConverter().ConvertFromString(color)!;
+
+    SolidColorBrush Glass(string color)
+    {
+        if (!glassBrushes.TryGetValue(color, out var brush))
+        {
+            brush = new SolidColorBrush();
+            glassBrushes[color] = brush;
+        }
+        var tint = (Color)ColorConverter.ConvertFromString(color);
+        tint.A = (byte)Math.Clamp(Math.Round(tint.A * (100 - transparency) / 35), 0, 255);
+        brush.Color = tint;
+        return brush;
+    }
+
+    void ShowAppearanceMenu(Button anchor)
+    {
+        var menu = new ContextMenu { Background = Brush(dark ? "#27282D" : "#F5EDF2"), Foreground = Ink, PlacementTarget = anchor, Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom };
+        var content = new StackPanel { Width = 245, Margin = new(12) };
+        content.Children.Add(Text("Прозорість фону", 16));
+        var value = Text($"{transparency:0}%", 13); value.Margin = new(0, 8, 0, 4); content.Children.Add(value);
+        var slider = new Slider { Minimum = 0, Maximum = 95, Value = transparency, TickFrequency = 1, IsSnapToTickEnabled = true, SmallChange = 1, LargeChange = 5, Margin = new(0, 6, 0, 12) };
+        System.Windows.Automation.AutomationProperties.SetName(slider, "Прозорість фону");
+        slider.ValueChanged += (_, e) => {
+            transparency = e.NewValue; value.Text = $"{transparency:0}%";
+            foreach (var key in glassBrushes.Keys.ToArray()) Glass(key);
+            database.SetSetting("transparency", transparency.ToString(CultureInfo.InvariantCulture));
+        };
+        content.Children.Add(slider);
+        content.Children.Add(Text("Ліворуч — щільніше, праворуч — прозоріше. Текст і кнопки залишаються чіткими.", 12));
+        var reset = Button("Повернути 65%", () => slider.Value = 65); content.Children.Add(reset);
+        menu.Items.Add(new MenuItem { Header = content, StaysOpenOnClick = true });
+        menu.IsOpen = true;
+    }
 
     public MainWindow()
     {
         InitializeComponent();
         dark = database.GetSetting("theme") != "light";
+        if (double.TryParse(database.GetSetting("transparency"), NumberStyles.Float, CultureInfo.InvariantCulture, out double savedTransparency)) transparency = Math.Clamp(savedTransparency, 0, 95);
         calendarScroll.Content = timeline;
         datePicker.SelectedDateChanged += (_, _) => { if (datePicker.SelectedDate is DateTime next && next.Date != day) { Persist(); day = next.Date; plan = database.LoadDay(day); BuildEditors(); Replan(); } };
         Loaded += (_, _) => { plan = database.LoadDay(day); BuildWindow(); Replan(); };
@@ -53,7 +89,7 @@ public partial class MainWindow : Window
     Border Card(UIElement content, Thickness? padding = null) => new() { Background = Panel, BorderBrush = Brush(dark ? "#55DDD5DC" : "#55736570"), BorderThickness = new(1), CornerRadius = new(14), Padding = padding ?? new(16), Child = content };
     TextBox Field(string value, Action<string> update, string label)
     {
-        var box = new TextBox { Text = value, MinHeight = 34, Background = Brush(dark ? "#28252D29" : "#55FFF9FC"), Foreground = Ink, ToolTip = label, Margin = new(0, 4, 0, 7) };
+        var box = new TextBox { Text = value, MinHeight = 34, Background = Glass(dark ? "#28252D29" : "#55FFF9FC"), Foreground = Ink, ToolTip = label, Margin = new(0, 4, 0, 7) };
         System.Windows.Automation.AutomationProperties.SetName(box, label);
         box.LostKeyboardFocus += (_, _) => { update(box.Text.Trim()); Persist(); Replan(); };
         return box;
@@ -68,16 +104,20 @@ public partial class MainWindow : Window
         foreach (var reused in new FrameworkElement[] { datePicker, heading, summary, warning, calendarScroll })
             if (reused.Parent is Panel parent) parent.Children.Remove(reused);
         Root.Children.Clear(); Root.RowDefinitions.Clear(); Root.ColumnDefinitions.Clear();
-        Shell.Background = Brush(dark ? "#28151B18" : "#28FFFFFF"); Shell.BorderBrush = Brushes.Transparent;
+        Shell.Background = Glass(dark ? "#28151B18" : "#28FFFFFF"); Shell.BorderBrush = Brushes.Transparent;
         Root.RowDefinitions.Add(new() { Height = GridLength.Auto }); Root.RowDefinitions.Add(new() { Height = new(1, GridUnitType.Star) });
         var header = new DockPanel { Margin = new(0, 0, 0, 18), LastChildFill = true };
         header.MouseLeftButtonDown += (_, e) => { if (e.OriginalSource is TextBlock) DragMove(); };
-        var nav = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right, MaxWidth = 550 };
+        var nav = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right, MaxWidth = 650 };
         nav.Children.Add(Button("‹", () => datePicker.SelectedDate = day.AddDays(-1)));
         nav.Children.Add(datePicker); nav.Children.Add(Button("›", () => datePicker.SelectedDate = day.AddDays(1)));
         nav.Children.Add(Button("Сьогодні", () => datePicker.SelectedDate = DateTime.Today, true));
         nav.Children.Add(Button("Завтра", () => datePicker.SelectedDate = DateTime.Today.AddDays(1)));
         nav.Children.Add(Button(dark ? "Світла тема" : "Темна тема", () => { dark = !dark; database.SetSetting("theme", dark ? "dark" : "light"); BuildWindow(); DrawCalendar(); }));
+        var appearance = Button("☰", () => { });
+        appearance.ToolTip = "Меню вигляду та прозорості";
+        appearance.Click += (_, _) => ShowAppearanceMenu(appearance);
+        nav.Children.Add(appearance);
         nav.Children.Add(Button("—", () => WindowState = WindowState.Minimized)); nav.Children.Add(Button("×", Close, true));
         DockPanel.SetDock(nav, Dock.Right); header.Children.Add(nav);
         var titles = new StackPanel(); titles.Children.Add(Text("МІЙ РОБОЧИЙ ДЕНЬ", 11)); heading.Foreground = Ink; titles.Children.Add(heading);
@@ -130,7 +170,7 @@ public partial class MainWindow : Window
         var delete = Button(item.Done ? "↶" : "×", () => { if (item.Done) item.Done = false; else plan.Items.Remove(item); Persist(); BuildEditors(); Replan(); }, true);
         Grid.SetColumn(delete, 2); row.Children.Add(delete);
         var compact = Card(row, new(10, 8, 6, 8)); compact.Margin = new(0, 7, 0, 0); compact.BorderBrush = Brush(item.Priority == "Високий" ? "#99E7D6E0" : "#997FA88A");
-        compact.Background = Brush(item.Priority == "Високий" ? "#38E7D6E0" : "#347FA88A"); editors.Children.Add(compact);
+        compact.Background = Glass(item.Priority == "Високий" ? "#38E7D6E0" : "#347FA88A"); editors.Children.Add(compact);
     }
 
     bool EditItem(WorkItem item)
@@ -220,7 +260,7 @@ public partial class MainWindow : Window
             var overlaps = visible.Where(b => b.Start < block.End && b.End > block.Start).ToList(); int columns = Math.Max(1, overlaps.Count); int column = overlaps.IndexOf(block);
             double cardWidth = (width - 58) / columns - 4;
             row.Children.Add(body);
-            var card = Card(row, new(12)); card.Background = Brush(dark ? (item.Meeting ? "#3823292D" : item.Priority == "Високий" ? "#55E7D6E0" : "#487FA88A") : (item.Meeting ? "#48FFFFFF" : item.Priority == "Високий" ? "#65E7D6E0" : "#657FA88A"));
+            var card = Card(row, new(12)); card.Background = Glass(dark ? (item.Meeting ? "#3823292D" : item.Priority == "Високий" ? "#55E7D6E0" : "#487FA88A") : (item.Meeting ? "#48FFFFFF" : item.Priority == "Високий" ? "#65E7D6E0" : "#657FA88A"));
             card.BorderBrush = Brush(item.Priority == "Високий" ? "#A0E7D6E0" : "#907FA88A");
             card.Width = Math.Max(110, cardWidth); card.MinHeight = 80; card.Height = Math.Max(80, Y(Math.Min(end, block.End)) - Y(Math.Max(start, block.Start)) - 6);
             Canvas.SetTop(card, Y(Math.Max(start, block.Start)) + 5); Canvas.SetLeft(card, 54 + column * (cardWidth + 4));
