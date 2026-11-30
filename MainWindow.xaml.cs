@@ -66,6 +66,7 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        Icon = System.Windows.Media.Imaging.BitmapFrame.Create(new Uri("pack://application:,,,/Assets/App.ico"));
         dark = database.GetSetting("theme") != "light";
         if (double.TryParse(database.GetSetting("transparency"), NumberStyles.Float, CultureInfo.InvariantCulture, out double savedTransparency)) transparency = Math.Clamp(savedTransparency, 0, 95);
         calendarScroll.Content = timeline;
