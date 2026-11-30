@@ -28,7 +28,7 @@ public partial class MainWindow : Window
     Schedule schedule = new(new(), new(), new());
     Brush Ink => Brush(dark ? "#F7EEE5" : "#302932");
     Brush Muted => Brush(dark ? "#BBB0BA" : "#695F68");
-    Brush Panel => Glass(dark ? "#381C2522" : "#48FFFFFF");
+    Brush Panel => Glass(dark ? "#201C2522" : "#28FFFFFF");
     static Brush Brush(string color) => (Brush)new BrushConverter().ConvertFromString(color)!;
 
     SolidColorBrush Glass(string color)
@@ -67,7 +67,6 @@ public partial class MainWindow : Window
     {
         InitializeComponent();
         dark = database.GetSetting("theme") != "light";
-        SourceInitialized += (_, _) => GlassBackdrop.Apply(this, dark);
         if (double.TryParse(database.GetSetting("transparency"), NumberStyles.Float, CultureInfo.InvariantCulture, out double savedTransparency)) transparency = Math.Clamp(savedTransparency, 0, 95);
         calendarScroll.Content = timeline;
         datePicker.SelectedDateChanged += (_, _) => { if (datePicker.SelectedDate is DateTime next && next.Date != day) { Persist(); day = next.Date; plan = database.LoadDay(day); BuildEditors(); Replan(); } };
@@ -86,7 +85,7 @@ public partial class MainWindow : Window
         return b;
     }
 
-    Border Card(UIElement content, Thickness? padding = null) => new() { Background = Panel, BorderBrush = Brush(dark ? "#55DDD5DC" : "#55736570"), BorderThickness = new(1), CornerRadius = new(14), Padding = padding ?? new(16), Child = content };
+    Border Card(UIElement content, Thickness? padding = null) => new() { Background = Panel, BorderBrush = new LinearGradientBrush(new GradientStopCollection { new(Colors.Transparent, 0.0), new((Color)ColorConverter.ConvertFromString(dark ? "#99FFFFFF" : "#66827880"), .17), new((Color)ColorConverter.ConvertFromString("#287FA88A"), .7), new((Color)ColorConverter.ConvertFromString("#65E7D6E0"), 1) }, new Point(0, 0), new Point(1, 1)), BorderThickness = new(1), CornerRadius = new(14), Padding = padding ?? new(16), Child = content };
     TextBox Field(string value, Action<string> update, string label)
     {
         var box = new TextBox { Text = value, MinHeight = 34, Background = Glass(dark ? "#28252D29" : "#55FFF9FC"), Foreground = Ink, ToolTip = label, Margin = new(0, 4, 0, 7) };
@@ -104,10 +103,9 @@ public partial class MainWindow : Window
         foreach (var reused in new FrameworkElement[] { datePicker, heading, summary, warning, calendarScroll })
             if (reused.Parent is Panel parent) parent.Children.Remove(reused);
         Root.Children.Clear(); Root.RowDefinitions.Clear(); Root.ColumnDefinitions.Clear();
-        Shell.Background = Glass(dark ? "#28151B18" : "#28FFFFFF"); Shell.BorderBrush = Brushes.Transparent;
+        Shell.Background = Glass(dark ? "#10151B18" : "#10FFFFFF"); Shell.BorderBrush = Brushes.Transparent;
         datePicker.Foreground = Ink; datePicker.Background = Glass(dark ? "#4823292D" : "#55FFFFFF");
         Root.RowDefinitions.Add(new() { Height = GridLength.Auto }); Root.RowDefinitions.Add(new() { Height = new(1, GridUnitType.Star) });
-        GlassBackdrop.Apply(this, dark);
         var header = new DockPanel { LastChildFill = true };
         var headerRows = new StackPanel();
         headerRows.Children.Add(header);
