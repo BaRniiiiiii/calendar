@@ -4,6 +4,10 @@
              StartupUri="MainWindow.xaml">
   <Application.Resources>
     <ResourceDictionary>
+      <Style TargetType="ScrollBar">
+        <Setter Property="Width" Value="5" />
+        <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ScrollBar"><Track x:Name="PART_Track" Width="5" HorizontalAlignment="Right" IsDirectionReversed="True"><Track.Thumb><Thumb><Thumb.Template><ControlTemplate TargetType="Thumb"><Border Background="#657FA88A" CornerRadius="3" /></ControlTemplate></Thumb.Template></Thumb></Track.Thumb></Track></ControlTemplate></Setter.Value></Setter>
+      </Style>
       <Style TargetType="TextBox">
         <Setter Property="Foreground" Value="#F7EEE5" />
         <Setter Property="Background" Value="#2A2832" />

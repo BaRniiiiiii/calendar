@@ -9,10 +9,10 @@ public sealed class PlannerDatabase
 {
     private readonly string _connectionString;
 
-    public PlannerDatabase()
+    public PlannerDatabase(string? dataDirectory = null)
     {
         var identity = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(AppContext.BaseDirectory)))[..16].ToLowerInvariant();
-        var folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DailyPlanner", identity);
+        var folder = dataDirectory ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DailyPlanner", identity);
         Directory.CreateDirectory(folder);
         _connectionString = new SqliteConnectionStringBuilder { DataSource = Path.Combine(folder, "planner.db") }.ToString();
         using var connection = Open();
@@ -28,6 +28,8 @@ public sealed class PlannerDatabase
               completed INTEGER NOT NULL DEFAULT 0
             );
             CREATE INDEX IF NOT EXISTS idx_entries_day ON entries(day, start, id);
+            CREATE TABLE IF NOT EXISTS day_plans(day TEXT PRIMARY KEY, payload TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS settings(name TEXT PRIMARY KEY, value TEXT NOT NULL);
             """;
         command.ExecuteNonQuery();
     }
@@ -53,6 +55,43 @@ public sealed class PlannerDatabase
             });
         }
         return result;
+    }
+
+    public DayPlan LoadDay(DateTime day)
+    {
+        using var connection = Open();
+        using var create = connection.CreateCommand();
+        create.CommandText = "CREATE TABLE IF NOT EXISTS day_plans(day TEXT PRIMARY KEY, payload TEXT NOT NULL)";
+        create.ExecuteNonQuery();
+        using var query = connection.CreateCommand();
+        query.CommandText = "SELECT payload FROM day_plans WHERE day=$day";
+        query.Parameters.AddWithValue("$day", day.ToString("yyyy-MM-dd"));
+        if (query.ExecuteScalar() is string json) return System.Text.Json.JsonSerializer.Deserialize<DayPlan>(json) ?? new();
+        return new DayPlan { Items = GetEntries(DateOnly.FromDateTime(day)).Select(x => new WorkItem { Title = x.Title, From = x.Start, To = x.End, Priority = x.Priority, Done = x.IsCompleted, Duration = Math.Max(1, (PlannerEngine.Minutes(x.End) ?? 570) - (PlannerEngine.Minutes(x.Start) ?? 540)) }).ToList() };
+    }
+
+    public void SaveDay(DateTime day, DayPlan plan)
+    {
+        using var connection = Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "INSERT INTO day_plans(day,payload) VALUES($day,$payload) ON CONFLICT(day) DO UPDATE SET payload=excluded.payload";
+        command.Parameters.AddWithValue("$day", day.ToString("yyyy-MM-dd"));
+        command.Parameters.AddWithValue("$payload", System.Text.Json.JsonSerializer.Serialize(plan));
+        command.ExecuteNonQuery();
+    }
+
+    public string? GetSetting(string name)
+    {
+        using var connection = Open(); using var command = connection.CreateCommand();
+        command.CommandText = "SELECT value FROM settings WHERE name=$name";
+        command.Parameters.AddWithValue("$name", name);
+        return command.ExecuteScalar() as string;
+    }
+    public void SetSetting(string name, string value)
+    {
+        using var connection = Open(); using var command = connection.CreateCommand();
+        command.CommandText = "INSERT INTO settings(name,value) VALUES($name,$value) ON CONFLICT(name) DO UPDATE SET value=excluded.value";
+        command.Parameters.AddWithValue("$name", name); command.Parameters.AddWithValue("$value", value); command.ExecuteNonQuery();
     }
 
     public void Add(DateOnly day, string title, string start, string end, string priority)
