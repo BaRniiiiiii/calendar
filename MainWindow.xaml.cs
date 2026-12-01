@@ -78,11 +78,12 @@ public partial class MainWindow : Window
         Icon = System.Windows.Media.Imaging.BitmapFrame.Create(new Uri("pack://application:,,,/DailyPlanner;component/Assets/App.ico"));
         dark = database.GetSetting("theme") != "light";
         Topmost = database.GetSetting("topmost") == "true";
+        InitializeDesktopWidget();
         captureTitle = database.GetSetting("capture-title") ?? "";
         captureDuration = database.GetSetting("capture-duration") ?? "";
         if (double.TryParse(database.GetSetting("transparency"), NumberStyles.Float, CultureInfo.InvariantCulture, out double savedTransparency)) transparency = Math.Clamp(savedTransparency, 0, 95);
         calendarScroll.Content = timeline;
-        datePicker.SelectedDateChanged += (_, _) => { if (datePicker.SelectedDate is DateTime next && next.Date != day) { StopFocus(); if (!Persist()) { datePicker.SelectedDate = day; return; } var nextPlan = database.LoadDay(next); day = next.Date; plan = nextPlan; BuildEditors(); Replan(true); } };
+        datePicker.SelectedDateChanged += (_, _) => { if (datePicker.SelectedDate is DateTime next && next.Date != day) { StopFocus(); if (!Persist()) { datePicker.SelectedDate = day; return; } var nextPlan = database.LoadDay(next); day = next.Date; plan = nextPlan; BuildEditors(); Replan(true); ScrollWidgetNow(); } };
         Loaded += (_, _) => LoadPlanner();
         calendarScroll.SizeChanged += (_, _) => DrawCalendar();
         timer.Tick += (_, _) => TickClock();
@@ -121,11 +122,13 @@ public partial class MainWindow : Window
     void BuildWindow()
     {
         if (editors.Parent is ScrollViewer previousScroll) previousScroll.Content = null;
-        foreach (var reused in new FrameworkElement[] { datePicker, heading, summary, warning, calendarScroll })
+        foreach (var reused in new FrameworkElement[] { datePicker, heading, summary, warning, calendarScroll, widgetFocus })
             if (reused.Parent is Panel parent) parent.Children.Remove(reused);
         Root.Children.Clear(); Root.RowDefinitions.Clear(); Root.ColumnDefinitions.Clear();
         Shell.Background = Glass(dark ? "#10151B18" : "#10FFFFFF"); Shell.BorderBrush = Brushes.Transparent;
         datePicker.Foreground = Ink; datePicker.Background = Glass(dark ? "#4823292D" : "#55FFFFFF");
+        if (desktopWidget) { BuildWidgetWindow(); return; }
+        warning.MaxHeight = double.PositiveInfinity; warning.FontSize = 12;
         Root.RowDefinitions.Add(new() { Height = GridLength.Auto }); Root.RowDefinitions.Add(new() { Height = new(1, GridUnitType.Star) });
         var header = new DockPanel { LastChildFill = true };
         var headerRows = new StackPanel();
@@ -274,7 +277,7 @@ public partial class MainWindow : Window
         var budget = PlannerEngine.Budget(plan, schedule, day, DateTime.Now);
         warning.Text = string.Join("\n", schedule.Problems.Take(3));
         if (schedule.Problems.Count > 3) warning.Text += $"\nЩе повідомлень: {schedule.Problems.Count - 3}. Перевірте задані інтервали.";
-        if (schedule.Unplaced.Count > 0) warning.Text += $"\nНе розміщено: {schedule.Unplaced.Count}. Вільно {budget.FreeMinutes} хв; найбільший проміжок — {budget.LongestGap} хв. Список і перенесення — ліворуч.";
+        if (schedule.Unplaced.Count > 0) warning.Text += $"\nНе розміщено: {schedule.Unplaced.Count}. Вільно {budget.FreeMinutes} хв; найбільший проміжок — {budget.LongestGap} хв. " + (desktopWidget ? "Список справ — у повному вікні ↗." : "Список і перенесення — ліворуч.");
         else if (plan.Items.Any(x => !x.Done)) warning.Text += $"\nВільно {budget.FreeMinutes} хв · найбільший проміжок {budget.LongestGap} хв";
         warning.Text = warning.Text.Trim();
         UpdateOverflow();
@@ -340,7 +343,7 @@ public partial class MainWindow : Window
             timeline.Children.Add(card);
         }
         timeline.AllowDrop = true; timeline.Drop -= CalendarDrop; timeline.Drop += CalendarDrop;
-        summary.Text = $"Календар · {plan.Start}–{plan.End} · {schedule.Blocks.Count(x => !x.Item.Meeting)} задач · виконано {plan.Items.Count(x => x.Done)}";
+        summary.Text = $"{(desktopWidget ? "" : "Календар · ")}{plan.Start}–{plan.End} · {schedule.Blocks.Count(x => !x.Item.Meeting)} задач · виконано {plan.Items.Count(x => x.Done)}";
         // Completed work remains in history, without occupying future free time.
         double bottom = timeline.Height;
         foreach (var done in plan.Items.Where(x => x.Done)) { var t = Text($"✓ {done.Title} · {done.Actual} хв фактично", 12); t.Width = width - 60; t.Measure(new Size(t.Width, double.PositiveInfinity)); Canvas.SetTop(t, bottom); Canvas.SetLeft(t, 54); timeline.Children.Add(t); bottom += t.DesiredSize.Height + 16; } timeline.Height = bottom;

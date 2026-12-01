@@ -1,6 +1,7 @@
 using DailyPlanner;
 using System.IO;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -9,6 +10,11 @@ using System.Windows.Threading;
 
 class Program
 {
+    [DllImport("user32.dll")] static extern nint GetWindow(nint window, uint command);
+    static bool Below(nint window, nint other) {
+        for (int i = 0; i < 10000 && other != 0; i++, other = GetWindow(other, 2)) if (other == window) return true;
+        return false;
+    }
     static readonly BindingFlags Private = BindingFlags.Instance | BindingFlags.NonPublic;
     static void Check(bool ok, string title) { if (!ok) throw new Exception(title); Console.WriteLine("PASS " + title); }
     static T Field<T>(object obj, string name) => (T)obj.GetType().GetField(name, Private)!.GetValue(obj)!;
@@ -45,6 +51,7 @@ class Program
         var folder = Path.Combine(Path.GetTempPath(), "DailyPlanner-WPF-" + Guid.NewGuid().ToString("N"));
         Environment.SetEnvironmentVariable("DAILY_PLANNER_DATA_DIR", folder);
         var database = new PlannerDatabase(folder); var tomorrow = DateTime.Today.AddDays(1);
+        database.SetSetting("desktop-widget", "false");
         database.SaveDay(tomorrow, new() { Items = new() {
             new() { Title = string.Join(" ", Enumerable.Repeat("Довга назва задачі з деталями", 12)), Duration = 8, Notes = "searchable-note", Project = "Звітність", Checklist = new() { new() { Title = "Зібрати дані", Done = true }, new() { Title = "Перевірити" } } },
             new() { Title = "Друга коротка задача", Duration = 5, Project = "Команда" },
@@ -87,6 +94,15 @@ class Program
             typeof(MainWindow).GetField("dark", Private)!.SetValue(window, false); Invoke(window, "BuildWindow"); Invoke(window, "DrawCalendar"); Pump();
             typeof(MainWindow).GetField("dark", Private)!.SetValue(window, true); Invoke(window, "BuildWindow"); Invoke(window, "DrawCalendar"); Pump();
             Check(Field<Canvas>(window, "timeline").Children.Count > 0, "Theme rebuild retains calendar");
+            Invoke(window, "SetDesktopWidget", true); window.Left = -5000; window.Top = -5000; Pump();
+            Check(window.IsDesktopWidget && !window.Topmost && !window.ShowInTaskbar && window.Width == 430, "Widget uses compact layout without topmost/taskbar presence");
+            var layer = Field<object>(window, "desktopLayer");
+            Check((bool)layer.GetType().GetProperty("IsAttached")!.GetValue(layer)!, "Widget belongs to the desktop window group");
+            var probe = new Window { Title = "Widget layering test", Left = -5000, Top = -5000, Width = 200, Height = 100, ShowInTaskbar = false };
+            probe.Show(); Pump(); window.Activate(); Pump();
+            Check(Below(new System.Windows.Interop.WindowInteropHelper(window).Handle, new System.Windows.Interop.WindowInteropHelper(probe).Handle), "Widget stays below a normal window even when activated");
+            probe.Close(); Invoke(window, "SetDesktopWidget", false); Pump();
+            Check(!window.IsDesktopWidget && window.ShowInTaskbar && window.Width == 1180, "Full planner mode restores size and taskbar access");
             VisitDialog(window, "ShowWeek", dialog => Check(Descendants<Button>(dialog).Count(x => x.Content?.ToString() == "Відкрити день") == 7, "Week overview has seven day actions"));
             VisitDialog(window, "ShowSavedDays", dialog => Check(Descendants<Button>(dialog).Any(), "Saved days dialog opens with available plans"));
             VisitDialog(window, "ShowHistory", dialog => Check(Descendants<TextBlock>(dialog).Any(x => x.Text.StartsWith("Версії за")), "History dialog opens"));

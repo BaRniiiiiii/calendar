@@ -120,7 +120,9 @@ public partial class MainWindow
             foreach (var item in schedule.Unplaced.Where(x => !x.Meeting).ToList()) MoveToDay(item, day.AddDays(1));
         });
         menu.Items.Add(new Separator());
-        var topmost = new MenuItem { Header = "Поверх інших вікон", IsCheckable = true, IsChecked = Topmost };
+        var widget = new MenuItem { Header = "Віджет на робочому столі", IsCheckable = true, IsChecked = desktopWidget };
+        widget.Click += (_, _) => SetDesktopWidget(widget.IsChecked); menu.Items.Add(widget);
+        var topmost = new MenuItem { Header = "Поверх інших вікон", IsCheckable = true, IsChecked = Topmost, IsEnabled = !desktopWidget };
         topmost.Click += (_, _) => { Topmost = topmost.IsChecked; database.SetSetting("topmost", Topmost ? "true" : "false"); }; menu.Items.Add(topmost);
         MenuAction(menu, "Використовувати ці робочі години для нових днів", () => {
             if (PlannerEngine.Minutes(plan.Start) is not int start || PlannerEngine.Minutes(plan.End) is not int end || end <= start) { status.Text = "Спочатку вкажіть коректні робочі години."; return; }
@@ -136,7 +138,7 @@ public partial class MainWindow
         MenuAction(menu, "Експорт цього дня…", ExportDay);
         MenuAction(menu, "Відновити дні з резервної копії…", RestoreBackup);
         menu.Items.Add(new Separator());
-        menu.Items.Add(new MenuItem { Header = "Daily Planner · 1.2.1", IsEnabled = false });
+        menu.Items.Add(new MenuItem { Header = "Daily Planner · 1.3", IsEnabled = false });
         menu.IsOpen = true;
     }
 

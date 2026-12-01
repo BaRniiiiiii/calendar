@@ -53,6 +53,7 @@ public partial class MainWindow
     {
         if (focusTime.Parent is Panel previous) previous.Children.Remove(focusTime);
         focusPanel.Children.Clear();
+        widgetFocus.Visibility = Visibility.Collapsed;
         var item = plan.Items.FirstOrDefault(x => x.Id == focus.ItemId);
         if (item == null) return;
         var body = new StackPanel(); body.Children.Add(Text("Зараз у роботі", 12)); body.Children.Add(Text(item.Title, 16));
@@ -70,5 +71,6 @@ public partial class MainWindow
         if (item == null) return;
         var elapsed = TimeSpan.FromSeconds(item.TrackedSeconds) + focus.Elapsed;
         focusTime.Text = $"{(int)elapsed.TotalHours:00}:{elapsed.Minutes:00}:{elapsed.Seconds:00}";
+        widgetFocus.Text = $"▶ {focusTime.Text} · {item.Title}"; widgetFocus.Visibility = Visibility.Visible;
     }
 }
