@@ -76,19 +76,19 @@ public sealed class PlannerDatabase
         using var query = connection.CreateCommand();
         query.CommandText = "SELECT payload FROM day_plans WHERE day=$day";
         query.Parameters.AddWithValue("$day", day.ToString("yyyy-MM-dd"));
-        if (query.ExecuteScalar() is string json) return System.Text.Json.JsonSerializer.Deserialize<DayPlan>(json) ?? new();
+        if (query.ExecuteScalar() is string json) return ReadPlan(json);
         return new DayPlan { Start = GetSetting("default-start") ?? "09:00", End = GetSetting("default-end") ?? "18:00", BreakMinutes = int.TryParse(GetSetting("default-breaks"), out int breaks) ? Math.Clamp(breaks, 0, 30) : 0, Items = GetEntries(DateOnly.FromDateTime(day)).Select(x => new WorkItem { Title = x.Title, From = x.Start, To = x.End, Priority = x.Priority, Done = x.IsCompleted, Duration = Math.Max(1, (PlannerEngine.Minutes(x.End) ?? 570) - (PlannerEngine.Minutes(x.Start) ?? 540)) }).ToList() };
     }
 
-    public void SaveDay(DateTime day, DayPlan plan)
+    public void SaveDay(DateTime day, DayPlan plan, bool recordHistory = true)
     {
         using var connection = Open();
         using var transaction = connection.BeginTransaction();
-        Save(connection, transaction, day, plan);
+        Save(connection, transaction, day, plan, recordHistory);
         transaction.Commit();
     }
 
-    static void Save(SqliteConnection connection, SqliteTransaction transaction, DateTime day, DayPlan plan)
+    static void Save(SqliteConnection connection, SqliteTransaction transaction, DateTime day, DayPlan plan, bool recordHistory = true)
     {
         string key = day.ToString("yyyy-MM-dd"), payload = JsonSerializer.Serialize(plan);
         using var command = connection.CreateCommand();
@@ -97,7 +97,7 @@ public sealed class PlannerDatabase
         command.Parameters.AddWithValue("$day", key);
         var previous = command.ExecuteScalar() as string;
         if (previous == payload) return;
-        if (previous != null)
+        if (previous != null && recordHistory)
         {
             command.CommandText = "INSERT INTO plan_versions(day,saved_at,payload) VALUES($day,$at,$previous)";
             command.Parameters.AddWithValue("$at", DateTimeOffset.Now.ToString("O"));
@@ -118,7 +118,11 @@ public sealed class PlannerDatabase
         command.Parameters.AddWithValue("$day", day.ToString("yyyy-MM-dd"));
         using var reader = command.ExecuteReader();
         var result = new List<PlanVersion>();
-        while (reader.Read()) result.Add(new(reader.GetInt64(0), DateTimeOffset.Parse(reader.GetString(1)), JsonSerializer.Deserialize<DayPlan>(reader.GetString(2))!));
+        while (reader.Read())
+        {
+            try { result.Add(new(reader.GetInt64(0), DateTimeOffset.Parse(reader.GetString(1)), ReadPlan(reader.GetString(2)))); }
+            catch (Exception e) when (e is JsonException or InvalidDataException) { /* Keep damaged rows intact; expose the remaining recoverable versions. */ }
+        }
         return result;
     }
 
@@ -135,9 +139,30 @@ public sealed class PlannerDatabase
     {
         if (Path.GetFullPath(destination).Equals(Path.GetFullPath(Path.Combine(DataDirectory, "planner.db")), StringComparison.OrdinalIgnoreCase))
             throw new ArgumentException("Оберіть інший файл для резервної копії.");
-        using var source = Open();
-        using var target = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = destination }.ToString());
-        target.Open(); source.BackupDatabase(target);
+        var targetPath = Path.GetFullPath(destination);
+        var temporary = targetPath + ".tmp-" + Guid.NewGuid().ToString("N");
+        try
+        {
+            using (var source = Open())
+            using (var target = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = temporary, Pooling = false }.ToString()))
+            { target.Open(); source.BackupDatabase(target); }
+            File.Move(temporary, targetPath, overwrite: true);
+        }
+        finally { if (File.Exists(temporary)) File.Delete(temporary); }
+    }
+
+    static DayPlan ReadPlan(string json)
+    {
+        var plan = JsonSerializer.Deserialize<DayPlan>(json);
+        if (plan == null || plan.Items == null || plan.Reservations == null || plan.Start == null || plan.End == null)
+            throw new InvalidDataException("Збережений план має невірний формат. Порожній план не буде записаний замість нього.");
+        if (plan.Items.Any(x => x == null || x.Id == null || x.Title == null || x.Notes == null || x.Project == null || x.From == null || x.To == null || x.Checklist == null || x.Checklist.Any(step => step == null || step.Title == null)))
+            throw new InvalidDataException("Збережена задача має невірний формат. Скористайтеся резервною копією.");
+        if (plan.Items.Select(x => x.Id).Distinct().Count() != plan.Items.Count || plan.Reservations.Any(x => x == null || x.ItemId == null))
+            throw new InvalidDataException("Збережений план містить некоректні ідентифікатори задач.");
+        foreach (var item in plan.Items)
+            if (PlannerEngine.Minutes(item.From) is int from && PlannerEngine.Minutes(item.To) is int to && to > from) item.Duration = to - from;
+        return plan;
     }
 
     public void EnsureDailyBackup()
@@ -160,8 +185,7 @@ public sealed class PlannerDatabase
         while (reader.Read())
         {
             if (!DateTime.TryParseExact(reader.GetString(0), "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var date)) throw new InvalidDataException("Невірна дата в резервній копії.");
-            var plan = JsonSerializer.Deserialize<DayPlan>(reader.GetString(1));
-            if (plan?.Items == null || plan.Items.Any(x => x == null || x.Title == null || x.Notes == null || x.Id == null || x.From == null || x.To == null)) throw new InvalidDataException("Невірний формат плану в резервній копії.");
+            var plan = ReadPlan(reader.GetString(1));
             plans.Add(date, plan);
         }
         return plans;

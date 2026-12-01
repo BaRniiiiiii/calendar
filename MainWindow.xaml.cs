@@ -15,6 +15,8 @@ public partial class MainWindow : Window
     bool dark = true;
     double transparency = 65;
     string search = "";
+    string projectFilter = "Усі проєкти";
+    string stateFilter = "Усі стани";
     DateTime lastClockMinute = DateTime.MinValue;
     bool editing;
     bool planLoaded;
@@ -71,21 +73,29 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        InitializeFocus();
         PreviewKeyDown += PlannerKeyDown;
         Icon = System.Windows.Media.Imaging.BitmapFrame.Create(new Uri("pack://application:,,,/DailyPlanner;component/Assets/App.ico"));
         dark = database.GetSetting("theme") != "light";
         Topmost = database.GetSetting("topmost") == "true";
+        captureTitle = database.GetSetting("capture-title") ?? "";
+        captureDuration = database.GetSetting("capture-duration") ?? "";
         if (double.TryParse(database.GetSetting("transparency"), NumberStyles.Float, CultureInfo.InvariantCulture, out double savedTransparency)) transparency = Math.Clamp(savedTransparency, 0, 95);
         calendarScroll.Content = timeline;
-        datePicker.SelectedDateChanged += (_, _) => { if (datePicker.SelectedDate is DateTime next && next.Date != day) { if (!Persist()) { datePicker.SelectedDate = day; return; } var nextPlan = database.LoadDay(next); day = next.Date; plan = nextPlan; BuildEditors(); Replan(true); } };
-        Loaded += (_, _) => { plan = database.LoadDay(day); planLoaded = true; BuildWindow(); Replan(true); try { database.EnsureDailyBackup(); } catch (Exception e) when (e is System.IO.IOException or UnauthorizedAccessException or Microsoft.Data.Sqlite.SqliteException) { status.Text = "Не вдалося створити резервну копію: " + e.Message; } };
+        datePicker.SelectedDateChanged += (_, _) => { if (datePicker.SelectedDate is DateTime next && next.Date != day) { StopFocus(); if (!Persist()) { datePicker.SelectedDate = day; return; } var nextPlan = database.LoadDay(next); day = next.Date; plan = nextPlan; BuildEditors(); Replan(true); } };
+        Loaded += (_, _) => LoadPlanner();
         calendarScroll.SizeChanged += (_, _) => DrawCalendar();
-        timer.Tick += (_, _) => {
-            var minute = new DateTime(DateTime.Now.Year, DateTime.Now.Month, DateTime.Now.Day, DateTime.Now.Hour, DateTime.Now.Minute, 0);
-            if (day == DateTime.Today && minute != lastClockMinute && !editing && Mouse.LeftButton != MouseButtonState.Pressed && !IsKeyboardFocusWithinField()) { lastClockMinute = minute; Replan(true); }
-        };
+        timer.Tick += (_, _) => TickClock();
         timer.Start();
-        Closing += (_, e) => { if (!Persist()) { e.Cancel = true; MessageBox.Show(this, "Зміни не збережені. Перевірте доступ до диска й спробуйте ще раз.", "Не вдалося зберегти", MessageBoxButton.OK, MessageBoxImage.Warning); return; } timer.Stop(); };
+        Closing += (_, e) => { StopFocus(); if (!Persist()) { e.Cancel = true; MessageBox.Show(this, "Зміни не збережені. Перевірте доступ до диска й спробуйте ще раз.", "Не вдалося зберегти", MessageBoxButton.OK, MessageBoxImage.Warning); return; } database.SetSetting("capture-title", captureTitle); database.SetSetting("capture-duration", captureDuration); timer.Stop(); focusPulse.Stop(); };
+    }
+
+    void TickClock()
+    {
+        var now = DateTime.Now;
+        var minute = new DateTime(now.Year, now.Month, now.Day, now.Hour, now.Minute, 0);
+        if (planLoaded && day == now.Date && minute != lastClockMinute && !editing && Mouse.LeftButton != MouseButtonState.Pressed)
+        { lastClockMinute = minute; Replan(true); }
     }
 
     TextBlock Text(string value, double size = 14) => new() { Text = value, FontSize = size, Foreground = Ink, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center, Effect = dark ? new System.Windows.Media.Effects.DropShadowEffect { BlurRadius = 4, ShadowDepth = 1, Opacity = .7 } : null };
@@ -184,6 +194,7 @@ public partial class MainWindow : Window
     void BuildEditors()
     {
         editors.Children.Clear(); heading.Text = day == DateTime.Today ? "План на сьогодні" : $"План на {day:dd.MM.yyyy}";
+        BuildFocusPanel(); editors.Children.Add(focusPanel);
         editors.Children.Add(Text("Ваші справи", 22));
         var hours = new Grid(); hours.ColumnDefinitions.Add(new()); hours.ColumnDefinitions.Add(new());
         var a = Labeled("Початок роботи", Field(plan.Start, x => plan.Start = x, "Початок роботи"));
@@ -193,15 +204,26 @@ public partial class MainWindow : Window
         editors.Children.Add(Text("Наради", 17));
         foreach (var item in plan.Items.Where(x => x.Meeting).ToList()) AddEditor(item);
         editors.Children.Add(Button("＋ Додати нараду", () => NewItem(true)));
-        editors.Children.Add(new Border { Height = 22 }); editors.Children.Add(Text("Задачі на сьогодні", 19));
+        editors.Children.Add(new Border { Height = 22 }); editors.Children.Add(Text(day == DateTime.Today ? "Задачі на сьогодні" : $"Задачі на {day:dd.MM}", 19));
+        editors.Children.Add(QuickCapture());
         var find = new TextBox { Name = "TaskSearch", Text = search, MinHeight = 32, Margin = new(0, 8, 0, 4), ToolTip = "Пошук у назвах і нотатках · Ctrl+F" };
         System.Windows.Automation.AutomationProperties.SetName(find, "Пошук задач");
         editors.Children.Add(Text("Пошук", 12)); editors.Children.Add(find);
+        var filters = new Grid(); filters.ColumnDefinitions.Add(new()); filters.ColumnDefinitions.Add(new());
+        var projects = new[] { "Усі проєкти" }.Concat(plan.Items.Select(x => x.Project).Where(x => x.Length > 0).Distinct().OrderBy(x => x)).ToList();
+        if (!projects.Contains(projectFilter)) projectFilter = "Усі проєкти";
+        var projectBox = new ComboBox { Name = "ProjectFilter", ItemsSource = projects, SelectedItem = projectFilter, MinHeight = 32, Margin = new(0, 0, 4, 4), ToolTip = "Фільтр за проєктом" };
+        var stateBox = new ComboBox { Name = "StateFilter", ItemsSource = new[] { "Усі стани", "Активні", "Виконані" }, SelectedItem = stateFilter, MinHeight = 32, Margin = new(4, 0, 0, 4) };
+        Grid.SetColumn(stateBox, 1); filters.Children.Add(projectBox); filters.Children.Add(stateBox); editors.Children.Add(filters);
         var taskRows = new StackPanel { Name = "TaskRows" }; editors.Children.Add(taskRows);
         void FillTasks() {
             taskRows.Children.Clear();
-            foreach (var item in plan.Items.Where(x => !x.Meeting && (x.Title.Contains(search, StringComparison.CurrentCultureIgnoreCase) || x.Notes.Contains(search, StringComparison.CurrentCultureIgnoreCase))).OrderBy(x => x.Done)) AddEditor(item, taskRows);
+            var matches = plan.Items.Where(x => !x.Meeting && (projectFilter == "Усі проєкти" || x.Project == projectFilter) && (stateFilter == "Усі стани" || (stateFilter == "Виконані" ? x.Done : !x.Done)) && (x.Title.Contains(search, StringComparison.CurrentCultureIgnoreCase) || x.Notes.Contains(search, StringComparison.CurrentCultureIgnoreCase) || x.Project.Contains(search, StringComparison.CurrentCultureIgnoreCase))).OrderBy(x => x.Done).ToList();
+            foreach (var item in matches) AddEditor(item, taskRows);
+            if (matches.Count == 0 && plan.Items.Any(x => !x.Meeting)) taskRows.Children.Add(Text("За цими фільтрами задач немає.", 12));
         }
+        projectBox.SelectionChanged += (_, _) => { projectFilter = projectBox.SelectedItem?.ToString() ?? "Усі проєкти"; FillTasks(); };
+        stateBox.SelectionChanged += (_, _) => { stateFilter = stateBox.SelectedItem?.ToString() ?? "Усі стани"; FillTasks(); };
         find.TextChanged += (_, _) => { search = find.Text; FillTasks(); }; FillTasks();
         editors.Children.Add(Button("＋ Додати задачу", () => NewItem(false)));
         editors.Children.Add(Button("Оновити розклад", () => { Keyboard.ClearFocus(); Persist(); Replan(); }, true));
@@ -212,7 +234,7 @@ public partial class MainWindow : Window
     void NewItem(bool meeting)
     {
         var item = new WorkItem { Meeting = meeting, Title = meeting ? "Нарада" : "", From = meeting ? "10:00" : "", To = meeting ? "10:30" : "" };
-        if (EditItem(item)) { plan.Items.Add(item); Persist(); BuildEditors(); Replan(); }
+        if (EditItem(item)) { plan.Items.Add(item); search = ""; projectFilter = "Усі проєкти"; stateFilter = "Усі стани"; Persist(); BuildEditors(); Replan(); }
     }
     void AddEditor(WorkItem item, Panel? target = null)
     {
@@ -220,12 +242,16 @@ public partial class MainWindow : Window
         row.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
         row.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
         row.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
-        var label = new StackPanel(); label.Children.Add(Text(item.Meeting ? $"{item.From} — {item.To}" : item.Title));
+        var label = new StackPanel(); label.Children.Add(Text(item.Title));
+        if (item.Meeting) label.Children.Add(Text($"{item.From} — {item.To}", 11));
         if (!item.Meeting) label.Children.Add(Text(item.Done ? $"✓ Виконано · {item.Actual} хв" : $"{item.Duration} хв · {item.Priority}", 11));
+        if (item.Project.Length > 0) label.Children.Add(Text(item.Project, 11));
+        if (item.Checklist.Count > 0) label.Children.Add(Text($"Кроки {item.Checklist.Count(x => x.Done)}/{item.Checklist.Count}", 11));
+        if (!item.Done && item.TrackedSeconds >= 1) label.Children.Add(Text($"Відпрацьовано {Math.Ceiling(item.TrackedSeconds / 60)} хв", 11));
         row.Children.Add(label);
         var edit = Button("✎", () => { if (EditItem(item)) { Persist(); BuildEditors(); Replan(); } });
         Grid.SetColumn(edit, 1); row.Children.Add(edit);
-        var delete = Button(item.Done ? "↶" : "×", () => { if (item.Done) item.Done = false; else plan.Items.Remove(item); Persist(); BuildEditors(); Replan(); }, true);
+        var delete = Button(item.Done ? "↶" : "×", () => { if (focus.ItemId == item.Id) StopFocus(); if (item.Done) { item.Done = false; item.CompletedAt = null; } else plan.Items.Remove(item); Persist(); BuildEditors(); Replan(); }, true);
         Grid.SetColumn(delete, 2); row.Children.Add(delete);
         var compact = Card(row, new(10, 8, 6, 8)); compact.Margin = new(0, 7, 0, 0); compact.BorderBrush = Brush(item.Priority == "Високий" ? "#99E7D6E0" : "#997FA88A");
         compact.Background = Glass(item.Priority == "Високий" ? "#38E7D6E0" : "#347FA88A"); (target ?? editors).Children.Add(compact);
@@ -237,11 +263,11 @@ public partial class MainWindow : Window
     {
         var window = new Window { Owner = this, Title = item.Meeting ? "Нарада" : "Редагування задачі", Width = 460, Height = 620, WindowStartupLocation = WindowStartupLocation.CenterOwner, Background = Brush(dark ? "#25272B" : "#F7EEF4"), Foreground = Ink, MinHeight = 420, MinWidth = 400 };
         var p = new StackPanel();
-        var title = new TextBox { Text = item.Title, MinHeight = 38 };
-        var duration = new TextBox { Text = item.Duration.ToString(), MinHeight = 38 };
+        var title = new TextBox { Name = "ItemTitle", Text = item.Title, MinHeight = 38 };
+        var duration = new TextBox { Name = "ItemDuration", Text = item.Duration.ToString(), MinHeight = 38 };
         var priorities = new ComboBox { ItemsSource = new[] { "Високий", "Середній", "Низький" }, SelectedItem = item.Priority, MinHeight = 36 };
-        var fromBox = new TextBox { Text = item.From, MinHeight = 38 };
-        var toBox = new TextBox { Text = item.To, MinHeight = 38 };
+        var fromBox = new TextBox { Name = "ItemFrom", Text = item.From, MinHeight = 38 };
+        var toBox = new TextBox { Name = "ItemTo", Text = item.To, MinHeight = 38 };
         p.Children.Add(Labeled("Назва", title));
         bool suggested = false;
         title.LostKeyboardFocus += (_, _) => {
@@ -259,17 +285,25 @@ public partial class MainWindow : Window
         var from = Labeled("Час початку", fromBox); var to = Labeled("Час завершення", toBox); Grid.SetColumn(to, 1); times.Children.Add(from); times.Children.Add(to); p.Children.Add(times);
         fromBox.ToolTip = "Залиште порожнім для автоматичного розміщення";
         toBox.ToolTip = fromBox.ToolTip;
-        var notes = new TextBox { Text = item.Notes, AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, MinHeight = 72, MaxHeight = 180, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        var project = new TextBox { Name = "ItemProject", Text = item.Project, MinHeight = 34 };
+        p.Children.Add(Labeled("Проєкт", project));
+        var notes = new TextBox { Name = "ItemNotes", Text = item.Notes, AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, MinHeight = 72, MaxHeight = 180, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
         p.Children.Add(Labeled("Нотатки", notes));
-        var error = Text("", 12); p.Children.Add(error);
-        p.Children.Add(Button("Зберегти", () => {
+        var checklist = System.Text.Json.JsonSerializer.Deserialize<List<ChecklistItem>>(System.Text.Json.JsonSerializer.Serialize(item.Checklist))!;
+        var checklistEditor = ChecklistEditor(checklist);
+        if (!item.Meeting) p.Children.Add(checklistEditor);
+        var error = Text("", 12);
+        var actions = new StackPanel { Margin = new(22, 6, 22, 18) }; actions.Children.Add(error);
+        actions.Children.Add(Button("Зберегти", () => {
             int d = item.Duration;
             if (string.IsNullOrWhiteSpace(title.Text) || (!item.Meeting && (!int.TryParse(duration.Text, out d) || d <= 0 || d > 1440))) { error.Text = "Вкажіть назву й тривалість від 1 до 1440 хв."; return; }
             if ((fromBox.Text.Length > 0 || toBox.Text.Length > 0 || item.Meeting) && (PlannerEngine.Minutes(fromBox.Text) is not int a || PlannerEngine.Minutes(toBox.Text) is not int b || b <= a)) { error.Text = "Вкажіть коректні початок і завершення (09:00)."; return; }
             if (PlannerEngine.Minutes(fromBox.Text) is int fromMinute && PlannerEngine.Minutes(toBox.Text) is int toMinute) d = toMinute - fromMinute;
-            item.Title = title.Text.Trim(); item.Notes = notes.Text.Trim(); item.Duration = d; item.Priority = priorities.SelectedItem?.ToString() ?? "Середній"; item.From = fromBox.Text.Trim(); item.To = toBox.Text.Trim(); item.Pinned = null; window.DialogResult = true;
+            item.Title = title.Text.Trim(); item.Notes = notes.Text.Trim(); item.Project = project.Text.Trim(); item.Checklist = checklist.Where(x => !string.IsNullOrWhiteSpace(x.Title)).ToList(); item.Duration = d; item.Priority = priorities.SelectedItem?.ToString() ?? "Середній"; item.From = fromBox.Text.Trim(); item.To = toBox.Text.Trim(); item.Pinned = null; window.DialogResult = true;
         }, true));
-        p.Margin = new(22); window.Content = new ScrollViewer { Content = p, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        var dialogLayout = new Grid(); dialogLayout.RowDefinitions.Add(new()); dialogLayout.RowDefinitions.Add(new() { Height = GridLength.Auto });
+        p.Margin = new(22, 18, 22, 8); dialogLayout.Children.Add(new ScrollViewer { Content = p, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
+        Grid.SetRow(actions, 1); dialogLayout.Children.Add(actions); window.Content = dialogLayout;
         editing = true;
         try { return window.ShowDialog() == true; } finally { editing = false; }
     }
@@ -368,10 +402,13 @@ public partial class MainWindow : Window
         var item = block.Item;
         var body = new StackPanel();
         body.Children.Add(Text(item.Title, 16));
+        if (item.Project.Length > 0) body.Children.Add(Text(item.Project, 11));
+        if (item.Checklist.Count > 0) body.Children.Add(Text($"Кроки {item.Checklist.Count(x => x.Done)}/{item.Checklist.Count}", 11));
         body.Children.Add(Text($"{PlannerEngine.Clock(block.Start)}–{PlannerEngine.Clock(block.End)} · {block.End - block.Start} хв · {(item.Meeting ? "Нарада" : item.Priority)}", 12));
         if (!item.Meeting)
         {
             var buttons = new WrapPanel { Margin = new(0, 6, 0, 0) };
+            if (day == DateTime.Today) buttons.Children.Add(Button(focus.ItemId == item.Id ? "Ⅱ Пауза" : "▶ Почати", () => StartFocus(item)));
             buttons.Children.Add(Button("✓ Виконано", () => Finish(item, block)));
             buttons.Children.Add(Button("Ще часу", () => {
                 var value = Ask("Додатково хвилин", "10");
@@ -412,8 +449,10 @@ public partial class MainWindow : Window
     }
     void Finish(WorkItem item, TimeBlock block)
     {
-        var value = Ask("Фактична тривалість, хв", item.Duration.ToString());
-        if (!int.TryParse(value, out int n) || n <= 0) return;
+        double tracked = item.TrackedSeconds + (focus.ItemId == item.Id ? focus.Elapsed.TotalSeconds : 0);
+        var value = Ask("Фактична тривалість, хв", (tracked > 0 ? Math.Max(1, (int)Math.Ceiling(tracked / 60)) : item.Duration).ToString());
+        if (!int.TryParse(value, out int n) || n <= 0 || n > 1440) return;
+        if (focus.ItemId == item.Id) StopFocus();
         item.Done = true; item.Actual = n; item.CompletedAt = DateTimeOffset.Now; Persist(); BuildEditors(); Replan();
     }
     void EditDialog(WorkItem item)

@@ -1,6 +1,13 @@
 using DailyPlanner;
 using System.Text.Json;
 
+if (args.Length == 2 && args[0] == "--instance-probe")
+{
+    using var probe = new SingleInstance(args[1]);
+    Environment.ExitCode = probe.IsPrimary ? 2 : probe.ActivateExisting() ? 0 : 3;
+    return;
+}
+
 var today = new DateTime(2026, 12, 1);
 var tomorrow = today.AddDays(1);
 int checks = 0;
@@ -43,6 +50,13 @@ Check(Build(plan).Unplaced.Count == 1 && Build(plan).Blocks.Single().End == 560,
 Check(PlannerEngine.Minutes("9:05") == 545 && PlannerEngine.Minutes("25:00") == null, "Friendly time parsing with range validation");
 
 var random = new Random(142);
+var tick = TimeSpan.Zero;
+var focus = new FocusClock(() => tick);
+focus.Start("A"); tick += TimeSpan.FromSeconds(90);
+Check(focus.Checkpoint().TotalSeconds == 90, "Focus checkpoint records elapsed work");
+tick += TimeSpan.FromSeconds(30); Check(focus.Stop().TotalSeconds == 30 && focus.ItemId == null, "Focus pause records only time since checkpoint");
+tick += TimeSpan.FromHours(2); Check(focus.Elapsed == TimeSpan.Zero, "Paused focus never counts idle time");
+focus.Start("B"); tick += TimeSpan.FromSeconds(7); Check(focus.Stop().TotalSeconds == 7, "New focus starts a separate elapsed interval");
 for (int sample = 0; sample < 300; sample++)
 {
     plan = new() { Start = "09:00", End = "18:00", BreakMinutes = sample % 2 * 5 };
@@ -58,6 +72,18 @@ for (int sample = 0; sample < 300; sample++)
 Check(true, "300 varied days: no overlap, loss, duplicate or out-of-day block");
 
 var folder = Path.Combine(Path.GetTempPath(), "DailyPlanner-check-" + Guid.NewGuid().ToString("N"));
+using (var primary = new SingleInstance(folder))
+{
+    Check(primary.IsPrimary, "First app instance owns its workspace");
+    using var activated = new ManualResetEventSlim();
+    _ = primary.ListenAsync(() => activated.Set());
+    var process = new System.Diagnostics.ProcessStartInfo(Environment.ProcessPath!) { UseShellExecute = false, CreateNoWindow = true };
+    process.ArgumentList.Add("--instance-probe"); process.ArgumentList.Add(folder);
+    using var child = System.Diagnostics.Process.Start(process)!;
+    Check(child.WaitForExit(5000) && child.ExitCode == 0 && activated.Wait(1000), "Second process activates first instance instead of editing same database");
+    using var independent = new SingleInstance(folder + "-independent");
+    Check(independent.IsPrimary, "Independent app copy can run separately");
+}
 Directory.CreateDirectory(folder);
 try
 {
@@ -67,6 +93,8 @@ try
     Check(database.GetVersions(today).Count == 0, "Identical saves do not spam history");
     plan.Items[0].Title = "Changed"; database.SaveDay(today, plan);
     Check(database.GetVersions(today).Single().Plan.Items.Single().Title == "Keep me", "Previous version is recoverable");
+    plan.Items[0].TrackedSeconds = 15; database.SaveDay(today, plan, recordHistory: false);
+    Check(database.GetVersions(today).Count == 1 && database.LoadDay(today).Items[0].TrackedSeconds == 15, "Timer checkpoints persist without spamming version history");
     Check(new PlannerDatabase(folder).LoadDay(today).Items.Single().Notes == "Preserve notes", "Reopening preserves notes");
     Check(database.LoadDay(tomorrow).Items.Count == 0, "Dates stay isolated");
     var source = new DayPlan(); var destination = new DayPlan { Items = plan.Items };
@@ -84,6 +112,17 @@ try
     for (int i = 0; i < 110; i++) { destination.Items[0].Title = i.ToString(); database.SaveDay(tomorrow, destination); }
     Check(database.GetVersions(tomorrow).Count == 100, "History has a bounded retention limit");
     Check(database.GetPlannedDays().Count == 2, "Saved days index");
+    var legacyFixed = new DayPlan { Items = new() { new() { Title = "Legacy interval", From = "14:00", To = "14:30", Duration = 7 } } };
+    database.SaveDay(today, legacyFixed);
+    Check(database.LoadDay(today).Items.Single().Duration == 30, "Old fixed intervals retain full duration when loaded and moved");
+    using (var connection = new Microsoft.Data.Sqlite.SqliteConnection(new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder { DataSource = Path.Combine(folder, "planner.db") }.ToString()))
+    {
+        connection.Open(); using var command = connection.CreateCommand();
+        command.CommandText = "UPDATE day_plans SET payload='null' WHERE day=$day"; command.Parameters.AddWithValue("$day", today.ToString("yyyy-MM-dd")); command.ExecuteNonQuery();
+    }
+    bool rejected = false;
+    try { database.LoadDay(today); } catch (InvalidDataException) { rejected = true; }
+    Check(rejected, "Damaged plan is rejected rather than replaced with an empty plan");
 }
 finally { Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools(); Directory.Delete(folder, true); }
 Console.WriteLine($"{checks} checks passed.");

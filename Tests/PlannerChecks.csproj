@@ -9,6 +9,8 @@
     <Compile Remove="Wpf\**\*.cs" />
     <Compile Include="..\DayPlan.cs" Link="DayPlan.cs" />
     <Compile Include="..\CalendarLayout.cs" Link="CalendarLayout.cs" />
+    <Compile Include="..\FocusClock.cs" Link="FocusClock.cs" />
+    <Compile Include="..\SingleInstance.cs" Link="SingleInstance.cs" />
     <Compile Include="..\PlannerDatabase.cs" Link="PlannerDatabase.cs" />
     <Compile Include="..\PlannerEntry.cs" Link="PlannerEntry.cs" />
     <PackageReference Include="Microsoft.Data.Sqlite" Version="8.0.11" />

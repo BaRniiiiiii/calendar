@@ -15,6 +15,7 @@ public partial class MainWindow
         if (editing) return;
         if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.N) { NewItem(false); e.Handled = true; }
         else if (Keyboard.Modifiers == (ModifierKeys.Control | ModifierKeys.Shift) && e.Key == Key.M) { NewItem(true); e.Handled = true; }
+        else if (Keyboard.Modifiers == (ModifierKeys.Control | ModifierKeys.Shift) && e.Key == Key.N) { captureInput?.Focus(); captureInput?.BringIntoView(); e.Handled = true; }
         else if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.F)
         {
             var box = editors.Children.OfType<TextBox>().FirstOrDefault(x => x.Name == "TaskSearch");
@@ -38,8 +39,6 @@ public partial class MainWindow
             row.Children.Add(actions); overflowItems.Children.Add(Card(row, new(8)));
         }
     }
-    bool IsKeyboardFocusWithinField() => Keyboard.FocusedElement is TextBox or System.Windows.Controls.Primitives.TextBoxBase or ComboBox;
-
     ContextMenu Menu() => new() { Background = Brush(dark ? "#27282D" : "#F5EDF2"), Foreground = Ink };
 
     static void MenuAction(ContextMenu menu, string title, Action action)
@@ -52,6 +51,8 @@ public partial class MainWindow
     {
         var menu = Menu();
         MenuAction(menu, "Редагувати", () => EditDialog(item));
+        if (!item.Done && !item.Meeting && day == DateTime.Today) MenuAction(menu, focus.ItemId == item.Id ? "Поставити таймер на паузу" : "Почати роботу", () => StartFocus(item));
+        if (!item.Meeting) MenuAction(menu, $"Кроки задачі ({item.Checklist.Count(x => x.Done)}/{item.Checklist.Count})…", () => ShowChecklist(item));
         if (!item.Done)
         {
             MenuAction(menu, "Перенести на завтра", () => MoveToDay(item, day.AddDays(1)));
@@ -63,7 +64,8 @@ public partial class MainWindow
         }
         MenuAction(menu, "Створити копію…", () => {
             var copy = JsonSerializer.Deserialize<WorkItem>(JsonSerializer.Serialize(item))!;
-            copy.Id = Guid.NewGuid().ToString(); copy.Done = false; copy.Actual = 0; copy.CompletedAt = null; copy.Pinned = null;
+            copy.Id = Guid.NewGuid().ToString(); copy.Done = false; copy.Actual = 0; copy.TrackedSeconds = 0; copy.CompletedAt = null; copy.Pinned = null;
+            foreach (var step in copy.Checklist) step.Done = false;
             if (EditItem(copy)) { plan.Items.Add(copy); Replan(); BuildEditors(); }
         });
         return menu;
@@ -73,11 +75,13 @@ public partial class MainWindow
     {
         targetDay = targetDay.Date;
         if (targetDay == day.Date) return;
+        if (focus.ItemId == item.Id) StopFocus();
         var destination = database.LoadDay(targetDay);
         var moved = JsonSerializer.Deserialize<WorkItem>(JsonSerializer.Serialize(item))!;
         moved.Pinned = null;
         if (!moved.Meeting) { moved.From = ""; moved.To = ""; }
-        if (!destination.Items.Any(x => x.Id == moved.Id)) destination.Items.Add(moved);
+        if (destination.Items.Any(x => x.Id == moved.Id)) moved.Id = Guid.NewGuid().ToString();
+        destination.Items.Add(moved);
         var source = JsonSerializer.Deserialize<DayPlan>(JsonSerializer.Serialize(plan))!;
         source.Items.RemoveAll(x => x.Id == item.Id);
         database.SaveDays(day, source, targetDay, destination);
@@ -109,6 +113,7 @@ public partial class MainWindow
         var menu = Menu(); menu.PlacementTarget = anchor;
         MenuAction(menu, "Збережені дні…", ShowSavedDays);
         MenuAction(menu, "Огляд тижня…", ShowWeek);
+        MenuAction(menu, "Незавершені з попередніх днів…", ReviewCarryover);
         MenuAction(menu, "Історія змін цього дня…", ShowHistory);
         MenuAction(menu, "Перенести невміщені на завтра", () => {
             // Each move is one atomic transaction; existing destination tasks are retained.
@@ -131,7 +136,7 @@ public partial class MainWindow
         MenuAction(menu, "Експорт цього дня…", ExportDay);
         MenuAction(menu, "Відновити дні з резервної копії…", RestoreBackup);
         menu.Items.Add(new Separator());
-        menu.Items.Add(new MenuItem { Header = "Daily Planner · 1.1", IsEnabled = false });
+        menu.Items.Add(new MenuItem { Header = "Daily Planner · 1.2", IsEnabled = false });
         menu.IsOpen = true;
     }
 
@@ -145,7 +150,8 @@ public partial class MainWindow
         foreach (var item in plan.Items.Where(x => !x.Done))
         {
             var copy = JsonSerializer.Deserialize<WorkItem>(JsonSerializer.Serialize(item))!;
-            copy.Id = Guid.NewGuid().ToString(); copy.Pinned = null; copy.Actual = 0; copy.CompletedAt = null;
+            copy.Id = Guid.NewGuid().ToString(); copy.Pinned = null; copy.Actual = 0; copy.TrackedSeconds = 0; copy.CompletedAt = null;
+            foreach (var step in copy.Checklist) step.Done = false;
             destination.Items.Add(copy);
         }
         database.SaveDay(target, destination); status.Text = $"Скопійовано {count} справ на {target:dd.MM.yyyy}.";
@@ -185,7 +191,7 @@ public partial class MainWindow
         if (restored.Count == 0) { status.Text = "У копії немає збережених днів."; return; }
         if (MessageBox.Show(this, $"Відновити {restored.Count} днів? Плани за відповідні дати будуть замінені. Інші дні залишаться. Поточні версії можна буде повернути через історію змін.", "Відновлення з копії", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
         if (!Persist()) return;
-        database.ImportDays(restored); plan = database.LoadDay(day); BuildEditors(); Replan();
+        StopFocus(); database.ImportDays(restored); plan = database.LoadDay(day); BuildEditors(); Replan();
         status.Text = $"Відновлено днів: {restored.Count}.";
     }
 
@@ -232,7 +238,7 @@ public partial class MainWindow
             row.Children.Add(Text(string.Join(" · ", version.Plan.Items.Take(3).Select(x => x.Title)), 12));
             row.Children.Add(Button("Відновити цю версію", () => {
                 if (MessageBox.Show(window, "Замінити поточний план обраною версією? Поточна версія залишиться в історії.", "Відновлення плану", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
-                plan = version.Plan; Persist(); BuildEditors(); Replan(); window.Close();
+                StopFocus(); plan = version.Plan; Persist(); BuildEditors(); Replan(); window.Close();
             }, true)); panel.Children.Add(Card(row));
         }
         if (panel.Children.Count == 2) panel.Children.Add(Text("Попередніх версій ще немає.", 14));

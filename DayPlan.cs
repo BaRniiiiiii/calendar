@@ -25,8 +25,17 @@ public sealed class WorkItem
     public int? Pinned { get; set; }
     public bool Done { get; set; }
     public int Actual { get; set; }
+    public double TrackedSeconds { get; set; }
     public string Notes { get; set; } = "";
+    public string Project { get; set; } = "";
+    public List<ChecklistItem> Checklist { get; set; } = new();
     public DateTimeOffset? CompletedAt { get; set; }
+}
+
+public sealed class ChecklistItem
+{
+    public string Title { get; set; } = "";
+    public bool Done { get; set; }
 }
 
 public sealed record TimeBlock(WorkItem Item, int Start, int End);

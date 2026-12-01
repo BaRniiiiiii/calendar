@@ -46,8 +46,8 @@ class Program
         Environment.SetEnvironmentVariable("DAILY_PLANNER_DATA_DIR", folder);
         var database = new PlannerDatabase(folder); var tomorrow = DateTime.Today.AddDays(1);
         database.SaveDay(tomorrow, new() { Items = new() {
-            new() { Title = string.Join(" ", Enumerable.Repeat("Довга назва задачі з деталями", 12)), Duration = 8, Notes = "searchable-note" },
-            new() { Title = "Друга коротка задача", Duration = 5 },
+            new() { Title = string.Join(" ", Enumerable.Repeat("Довга назва задачі з деталями", 12)), Duration = 8, Notes = "searchable-note", Project = "Звітність", Checklist = new() { new() { Title = "Зібрати дані", Done = true }, new() { Title = "Перевірити" } } },
+            new() { Title = "Друга коротка задача", Duration = 5, Project = "Команда" },
             new() { Title = "Зустріч 1", Meeting = true, From = "11:00", To = "12:00" },
             new() { Title = "Зустріч 2", Meeting = true, From = "11:30", To = "12:30" },
             new() { Title = "Зустріч 3", Meeting = true, From = "12:00", To = "13:00" }
@@ -81,6 +81,9 @@ class Program
             var search = editors.Children.OfType<TextBox>().Single(); search.Text = "searchable-note"; Pump();
             Check(editors.Children.OfType<StackPanel>().Single(x => x.Name == "TaskRows").Children.Count == 1, "Search matches notes without losing input focus");
             search.Text = "";
+            var filter = Descendants<ComboBox>(window).Single(x => x.Name == "ProjectFilter"); filter.SelectedItem = "Команда"; Pump();
+            Check(editors.Children.OfType<StackPanel>().Single(x => x.Name == "TaskRows").Children.Count == 1, "Project filter shows matching tasks");
+            filter.SelectedItem = "Усі проєкти";
             typeof(MainWindow).GetField("dark", Private)!.SetValue(window, false); Invoke(window, "BuildWindow"); Invoke(window, "DrawCalendar"); Pump();
             typeof(MainWindow).GetField("dark", Private)!.SetValue(window, true); Invoke(window, "BuildWindow"); Invoke(window, "DrawCalendar"); Pump();
             Check(Field<Canvas>(window, "timeline").Children.Count > 0, "Theme rebuild retains calendar");
@@ -89,21 +92,72 @@ class Program
             VisitDialog(window, "ShowHistory", dialog => Check(Descendants<TextBlock>(dialog).Any(x => x.Text.StartsWith("Версії за")), "History dialog opens"));
             var edited = new WorkItem { Title = "Manual task", Duration = 20 };
             VisitDialog(window, "EditItem", dialog => {
-                var boxes = Descendants<TextBox>(dialog).ToList();
-                boxes[1].Text = "7"; boxes[2].Text = "15:00"; boxes[3].Text = "15:30"; boxes[4].Text = "Detailed notes";
+                var boxes = Descendants<TextBox>(dialog).Where(x => x.Name.Length > 0).ToDictionary(x => x.Name);
+                boxes["ItemDuration"].Text = "7"; boxes["ItemFrom"].Text = "15:00"; boxes["ItemTo"].Text = "15:30"; boxes["ItemNotes"].Text = "Detailed notes"; boxes["ItemProject"].Text = "Новий проєкт";
                 Descendants<Button>(dialog).Single(x => x.Content?.ToString() == "Зберегти").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             }, edited);
-            Check(edited.Duration == 30 && edited.Notes == "Detailed notes", "Explicit interval determines duration and keeps notes");
+            Check(edited.Duration == 30 && edited.Notes == "Detailed notes" && edited.Project == "Новий проєкт", "Explicit interval determines duration and keeps notes/project");
+            edited.Checklist.Add(new() { Title = "Step", Done = false });
+            VisitDialog(window, "ShowChecklist", dialog => {
+                Descendants<CheckBox>(dialog).Single().IsChecked = true;
+                Descendants<CheckBox>(dialog).Single().RaiseEvent(new RoutedEventArgs(CheckBox.ClickEvent));
+            }, edited);
+            Check(!edited.Checklist[0].Done, "Canceling checklist edits leaves original progress untouched");
+            VisitDialog(window, "EditItem", dialog => {
+                dialog.Height = 440; dialog.UpdateLayout();
+                var save = Descendants<Button>(dialog).Single(x => x.Content?.ToString() == "Зберегти");
+                var origin = save.TranslatePoint(new Point(), dialog);
+                Check(origin.Y >= 0 && origin.Y + save.ActualHeight <= dialog.ActualHeight, "Save remains visible in a short task editor");
+            }, edited);
             var plan = Field<DayPlan>(window, "plan"); var moved = plan.Items.First(x => !x.Meeting);
             Invoke(window, "MoveToDay", moved, tomorrow.AddDays(1)); Pump();
             Check(database.LoadDay(tomorrow).Items.Count == 4 && database.LoadDay(tomorrow.AddDays(1)).Items.Single().Notes == "searchable-note", "UI move preserves task and notes across days");
+            Check(database.LoadDay(tomorrow.AddDays(1)).Items.Single().Checklist.Count(x => x.Done) == 1, "Task move preserves checklist progress");
+            var quick = Descendants<TextBox>(window).Single(x => x.Name == "QuickTitle");
+            quick.Text = "Терміново написати колегам";
+            Descendants<TextBox>(window).Single(x => x.Name == "QuickDuration").Text = "7";
+            Descendants<Button>(window).Single(x => x.Content?.ToString() == "＋ Додати").RaiseEvent(new RoutedEventArgs(Button.ClickEvent)); Pump();
+            Check(database.LoadDay(tomorrow).Items.Any(x => x.Title == "Терміново написати колегам" && x.Duration == 7 && x.Priority == "Високий"), "Quick capture honors manual duration and estimates priority");
+            Check(Descendants<TextBox>(window).Single(x => x.Name == "QuickTitle").Text == "", "Successful quick capture clears draft");
+            Descendants<TextBox>(window).Single(x => x.Name == "QuickTitle").Text = "Unsent draft";
+            Invoke(window, "BuildWindow"); Pump();
+            Check(Descendants<TextBox>(window).Single(x => x.Name == "QuickTitle").Text == "Unsent draft", "Theme/layout rebuild preserves unsent quick draft");
+            Field<DatePicker>(window, "datePicker").SelectedDate = DateTime.Today; Pump();
+            var todayPlan = Field<DayPlan>(window, "plan"); todayPlan.Items.Add(new() { Title = "Focus integration", Duration = 10 });
+            Invoke(window, "Replan", false); Invoke(window, "BuildEditors"); Pump();
+            var clockDraft = Descendants<TextBox>(window).Single(x => x.Name == "QuickTitle"); clockDraft.Text = "Draft while clock ticks"; clockDraft.Focus();
+            typeof(MainWindow).GetField("lastClockMinute", Private)!.SetValue(window, DateTime.MinValue); Invoke(window, "TickClock"); Pump();
+            Check(Field<DateTime>(window, "lastClockMinute") != DateTime.MinValue && clockDraft.Text == "Draft while clock ticks", "Clock refresh works while quick input has focus and preserves draft");
+            var focusTask = todayPlan.Items.Last(); Invoke(window, "StartFocus", focusTask); Pump();
+            Check(Field<FocusClock>(window, "focus").ItemId == focusTask.Id, "Focus starts for today's task");
+            Invoke(window, "BuildWindow"); Invoke(window, "DrawCalendar"); Pump();
+            Check(Field<StackPanel>(window, "focusPanel").Children.Count == 1, "Active focus survives theme/layout rebuild");
+            Field<DatePicker>(window, "datePicker").SelectedDate = tomorrow; Pump();
+            Check(Field<FocusClock>(window, "focus").ItemId == null && database.LoadDay(DateTime.Today).Items.Last().TrackedSeconds > 0, "Changing day pauses and saves focus time");
+            VisitDialog(window, "ReviewCarryover", dialog => {
+                var choice = Descendants<CheckBox>(dialog).Single(); choice.IsChecked = true; choice.RaiseEvent(new RoutedEventArgs(CheckBox.ClickEvent));
+                Descendants<Button>(dialog).Single(x => x.Content?.ToString() == "Перенести обрані").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            });
+            Check(database.LoadDay(DateTime.Today).Items.Count == 0 && database.LoadDay(tomorrow).Items.Any(x => x.Id == focusTask.Id && x.TrackedSeconds > 0), "Carryover review atomically moves selected task with tracked progress");
             var capture = Environment.GetEnvironmentVariable("DAILY_PLANNER_TEST_CAPTURE");
             if (!string.IsNullOrEmpty(capture))
             {
+                window.UpdateLayout(); Pump();
                 var bitmap = new RenderTargetBitmap((int)window.ActualWidth, (int)window.ActualHeight, 96, 96, PixelFormats.Pbgra32);
                 bitmap.Render(window); var png = new PngBitmapEncoder(); png.Frames.Add(BitmapFrame.Create(bitmap));
                 using var stream = File.Create(capture); png.Save(stream);
             }
+            using (var connection = new Microsoft.Data.Sqlite.SqliteConnection(new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder { DataSource = Path.Combine(folder, "planner.db") }.ToString()))
+            {
+                connection.Open(); using var command = connection.CreateCommand();
+                command.CommandText = "UPDATE day_plans SET payload='null' WHERE day=$day"; command.Parameters.AddWithValue("$day", DateTime.Today.ToString("yyyy-MM-dd")); command.ExecuteNonQuery();
+            }
+            var recovery = new MainWindow { Left = -5000, Top = -5000, ShowInTaskbar = false };
+            recovery.Show(); Pump();
+            Check(!Field<bool>(recovery, "planLoaded") && Descendants<Button>(recovery).Any(x => x.Content?.ToString()?.StartsWith("Відновити цей день") == true), "Damaged day opens a usable recovery screen");
+            recovery.Close();
+            bool stillDamaged = false; try { database.LoadDay(DateTime.Today); } catch (InvalidDataException) { stillDamaged = true; }
+            Check(stillDamaged, "Closing recovery does not overwrite damaged data with a blank plan");
         }
         finally { window.Close(); Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools(); Directory.Delete(folder, true); }
         Console.WriteLine("All WPF checks passed.");
