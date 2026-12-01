@@ -42,10 +42,10 @@ public partial class MainWindow
         return panel;
     }
 
-    StackPanel ChecklistEditor(List<ChecklistItem> items)
+    StackPanel ChecklistEditor(List<ChecklistItem> items, bool showHeading = true)
     {
         var panel = new StackPanel { Margin = new(0, 10, 0, 10) };
-        panel.Children.Add(Text("Кроки задачі", 15));
+        if (showHeading) panel.Children.Add(Text("Кроки задачі", 15));
         var rows = new StackPanel(); panel.Children.Add(rows);
         void Fill()
         {

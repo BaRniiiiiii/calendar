@@ -259,55 +259,6 @@ public partial class MainWindow : Window
         compact.ToolTip = string.IsNullOrWhiteSpace(item.Notes) ? item.Title : item.Title + "\n" + item.Notes;
     }
 
-    bool EditItem(WorkItem item)
-    {
-        var window = new Window { Owner = this, Title = item.Meeting ? "Нарада" : "Редагування задачі", Width = 460, Height = 620, WindowStartupLocation = WindowStartupLocation.CenterOwner, Background = Brush(dark ? "#25272B" : "#F7EEF4"), Foreground = Ink, MinHeight = 420, MinWidth = 400 };
-        var p = new StackPanel();
-        var title = new TextBox { Name = "ItemTitle", Text = item.Title, MinHeight = 38 };
-        var duration = new TextBox { Name = "ItemDuration", Text = item.Duration.ToString(), MinHeight = 38 };
-        var priorities = new ComboBox { ItemsSource = new[] { "Високий", "Середній", "Низький" }, SelectedItem = item.Priority, MinHeight = 36 };
-        var fromBox = new TextBox { Name = "ItemFrom", Text = item.From, MinHeight = 38 };
-        var toBox = new TextBox { Name = "ItemTo", Text = item.To, MinHeight = 38 };
-        p.Children.Add(Labeled("Назва", title));
-        bool suggested = false;
-        title.LostKeyboardFocus += (_, _) => {
-            if (!suggested && item.Title.Length == 0 && !item.Meeting && !string.IsNullOrWhiteSpace(title.Text)) {
-                suggested = true;
-                if (duration.Text == item.Duration.ToString()) duration.Text = PlannerEngine.Estimate(title.Text).ToString();
-                if (priorities.SelectedItem?.ToString() == item.Priority) priorities.SelectedItem = PlannerEngine.Priority(title.Text);
-            }
-        };
-        if (!item.Meeting)
-        {
-            p.Children.Add(Labeled("Тривалість, хв", duration)); p.Children.Add(Labeled("Пріоритет", priorities));
-        }
-        var times = new Grid(); times.ColumnDefinitions.Add(new()); times.ColumnDefinitions.Add(new());
-        var from = Labeled("Час початку", fromBox); var to = Labeled("Час завершення", toBox); Grid.SetColumn(to, 1); times.Children.Add(from); times.Children.Add(to); p.Children.Add(times);
-        fromBox.ToolTip = "Залиште порожнім для автоматичного розміщення";
-        toBox.ToolTip = fromBox.ToolTip;
-        var project = new TextBox { Name = "ItemProject", Text = item.Project, MinHeight = 34 };
-        p.Children.Add(Labeled("Проєкт", project));
-        var notes = new TextBox { Name = "ItemNotes", Text = item.Notes, AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, MinHeight = 72, MaxHeight = 180, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
-        p.Children.Add(Labeled("Нотатки", notes));
-        var checklist = System.Text.Json.JsonSerializer.Deserialize<List<ChecklistItem>>(System.Text.Json.JsonSerializer.Serialize(item.Checklist))!;
-        var checklistEditor = ChecklistEditor(checklist);
-        if (!item.Meeting) p.Children.Add(checklistEditor);
-        var error = Text("", 12);
-        var actions = new StackPanel { Margin = new(22, 6, 22, 18) }; actions.Children.Add(error);
-        actions.Children.Add(Button("Зберегти", () => {
-            int d = item.Duration;
-            if (string.IsNullOrWhiteSpace(title.Text) || (!item.Meeting && (!int.TryParse(duration.Text, out d) || d <= 0 || d > 1440))) { error.Text = "Вкажіть назву й тривалість від 1 до 1440 хв."; return; }
-            if ((fromBox.Text.Length > 0 || toBox.Text.Length > 0 || item.Meeting) && (PlannerEngine.Minutes(fromBox.Text) is not int a || PlannerEngine.Minutes(toBox.Text) is not int b || b <= a)) { error.Text = "Вкажіть коректні початок і завершення (09:00)."; return; }
-            if (PlannerEngine.Minutes(fromBox.Text) is int fromMinute && PlannerEngine.Minutes(toBox.Text) is int toMinute) d = toMinute - fromMinute;
-            item.Title = title.Text.Trim(); item.Notes = notes.Text.Trim(); item.Project = project.Text.Trim(); item.Checklist = checklist.Where(x => !string.IsNullOrWhiteSpace(x.Title)).ToList(); item.Duration = d; item.Priority = priorities.SelectedItem?.ToString() ?? "Середній"; item.From = fromBox.Text.Trim(); item.To = toBox.Text.Trim(); item.Pinned = null; window.DialogResult = true;
-        }, true));
-        var dialogLayout = new Grid(); dialogLayout.RowDefinitions.Add(new()); dialogLayout.RowDefinitions.Add(new() { Height = GridLength.Auto });
-        p.Margin = new(22, 18, 22, 8); dialogLayout.Children.Add(new ScrollViewer { Content = p, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
-        Grid.SetRow(actions, 1); dialogLayout.Children.Add(actions); window.Content = dialogLayout;
-        editing = true;
-        try { return window.ShowDialog() == true; } finally { editing = false; }
-    }
-
     bool Persist()
     {
         if (!planLoaded) return true;

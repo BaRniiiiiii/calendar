@@ -90,8 +90,26 @@ class Program
             VisitDialog(window, "ShowWeek", dialog => Check(Descendants<Button>(dialog).Count(x => x.Content?.ToString() == "Відкрити день") == 7, "Week overview has seven day actions"));
             VisitDialog(window, "ShowSavedDays", dialog => Check(Descendants<Button>(dialog).Any(), "Saved days dialog opens with available plans"));
             VisitDialog(window, "ShowHistory", dialog => Check(Descendants<TextBlock>(dialog).Any(x => x.Text.StartsWith("Версії за")), "History dialog opens"));
+            VisitDialog(window, "EditItem", dialog => {
+                Check(dialog.WindowStyle == WindowStyle.None && Descendants<Expander>(dialog).All(x => !x.IsExpanded), "New task editor uses compact custom chrome and collapsed optional fields");
+                var editorCapture = Environment.GetEnvironmentVariable("DAILY_PLANNER_EDITOR_CAPTURE");
+                if (!string.IsNullOrEmpty(editorCapture)) {
+                    dialog.UpdateLayout(); Pump();
+                    var bitmap = new RenderTargetBitmap((int)Math.Ceiling(dialog.ActualWidth), (int)Math.Ceiling(dialog.ActualHeight), 96, 96, PixelFormats.Pbgra32);
+                    bitmap.Render(dialog); var png = new PngBitmapEncoder(); png.Frames.Add(BitmapFrame.Create(bitmap)); using var stream = File.Create(editorCapture); png.Save(stream);
+                }
+            }, new WorkItem());
+            var suggestedTask = new WorkItem();
+            VisitDialog(window, "EditItem", dialog => {
+                Descendants<TextBox>(dialog).Single(x => x.Name == "ItemTitle").Text = "Терміново підготувати звіт";
+                Descendants<Button>(dialog).Single(x => x.Content?.ToString() == "Зберегти").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            }, suggestedTask);
+            Check(suggestedTask.Duration == 40 && suggestedTask.Priority == "Високий", "Saving new editor applies suggestions even without leaving title field");
             var edited = new WorkItem { Title = "Manual task", Duration = 20 };
             VisitDialog(window, "EditItem", dialog => {
+                Descendants<Expander>(dialog).Single(x => x.Header?.ToString() == "Проєкт і нотатки").IsExpanded = true;
+                var exact = Descendants<CheckBox>(dialog).Single(x => x.Name == "FixedTime"); exact.IsChecked = true; exact.RaiseEvent(new RoutedEventArgs(CheckBox.ClickEvent));
+                dialog.UpdateLayout(); Pump();
                 var boxes = Descendants<TextBox>(dialog).Where(x => x.Name.Length > 0).ToDictionary(x => x.Name);
                 boxes["ItemDuration"].Text = "7"; boxes["ItemFrom"].Text = "15:00"; boxes["ItemTo"].Text = "15:30"; boxes["ItemNotes"].Text = "Detailed notes"; boxes["ItemProject"].Text = "Новий проєкт";
                 Descendants<Button>(dialog).Single(x => x.Content?.ToString() == "Зберегти").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
@@ -104,7 +122,7 @@ class Program
             }, edited);
             Check(!edited.Checklist[0].Done, "Canceling checklist edits leaves original progress untouched");
             VisitDialog(window, "EditItem", dialog => {
-                dialog.Height = 440; dialog.UpdateLayout();
+                dialog.SizeToContent = SizeToContent.Manual; dialog.Height = 440; dialog.UpdateLayout();
                 var save = Descendants<Button>(dialog).Single(x => x.Content?.ToString() == "Зберегти");
                 var origin = save.TranslatePoint(new Point(), dialog);
                 Check(origin.Y >= 0 && origin.Y + save.ActualHeight <= dialog.ActualHeight, "Save remains visible in a short task editor");

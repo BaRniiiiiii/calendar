@@ -136,7 +136,7 @@ public partial class MainWindow
         MenuAction(menu, "Експорт цього дня…", ExportDay);
         MenuAction(menu, "Відновити дні з резервної копії…", RestoreBackup);
         menu.Items.Add(new Separator());
-        menu.Items.Add(new MenuItem { Header = "Daily Planner · 1.2", IsEnabled = false });
+        menu.Items.Add(new MenuItem { Header = "Daily Planner · 1.2.1", IsEnabled = false });
         menu.IsOpen = true;
     }
 
