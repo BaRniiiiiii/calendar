@@ -2,18 +2,21 @@ using Microsoft.Data.Sqlite;
 using System.IO;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 
 namespace DailyPlanner;
 
 public sealed class PlannerDatabase
 {
     private readonly string _connectionString;
+    public string DataDirectory { get; }
 
     public PlannerDatabase(string? dataDirectory = null)
     {
         var identity = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(AppContext.BaseDirectory)))[..16].ToLowerInvariant();
         var folder = dataDirectory ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DailyPlanner", identity);
         Directory.CreateDirectory(folder);
+        DataDirectory = folder;
         _connectionString = new SqliteConnectionStringBuilder { DataSource = Path.Combine(folder, "planner.db") }.ToString();
         using var connection = Open();
         using var command = connection.CreateCommand();
@@ -30,6 +33,13 @@ public sealed class PlannerDatabase
             CREATE INDEX IF NOT EXISTS idx_entries_day ON entries(day, start, id);
             CREATE TABLE IF NOT EXISTS day_plans(day TEXT PRIMARY KEY, payload TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS settings(name TEXT PRIMARY KEY, value TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS plan_versions (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              day TEXT NOT NULL,
+              saved_at TEXT NOT NULL,
+              payload TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_plan_versions_day ON plan_versions(day, id DESC);
             """;
         command.ExecuteNonQuery();
     }
@@ -67,17 +77,110 @@ public sealed class PlannerDatabase
         query.CommandText = "SELECT payload FROM day_plans WHERE day=$day";
         query.Parameters.AddWithValue("$day", day.ToString("yyyy-MM-dd"));
         if (query.ExecuteScalar() is string json) return System.Text.Json.JsonSerializer.Deserialize<DayPlan>(json) ?? new();
-        return new DayPlan { Items = GetEntries(DateOnly.FromDateTime(day)).Select(x => new WorkItem { Title = x.Title, From = x.Start, To = x.End, Priority = x.Priority, Done = x.IsCompleted, Duration = Math.Max(1, (PlannerEngine.Minutes(x.End) ?? 570) - (PlannerEngine.Minutes(x.Start) ?? 540)) }).ToList() };
+        return new DayPlan { Start = GetSetting("default-start") ?? "09:00", End = GetSetting("default-end") ?? "18:00", BreakMinutes = int.TryParse(GetSetting("default-breaks"), out int breaks) ? Math.Clamp(breaks, 0, 30) : 0, Items = GetEntries(DateOnly.FromDateTime(day)).Select(x => new WorkItem { Title = x.Title, From = x.Start, To = x.End, Priority = x.Priority, Done = x.IsCompleted, Duration = Math.Max(1, (PlannerEngine.Minutes(x.End) ?? 570) - (PlannerEngine.Minutes(x.Start) ?? 540)) }).ToList() };
     }
 
     public void SaveDay(DateTime day, DayPlan plan)
     {
         using var connection = Open();
+        using var transaction = connection.BeginTransaction();
+        Save(connection, transaction, day, plan);
+        transaction.Commit();
+    }
+
+    static void Save(SqliteConnection connection, SqliteTransaction transaction, DateTime day, DayPlan plan)
+    {
+        string key = day.ToString("yyyy-MM-dd"), payload = JsonSerializer.Serialize(plan);
         using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = "SELECT payload FROM day_plans WHERE day=$day";
+        command.Parameters.AddWithValue("$day", key);
+        var previous = command.ExecuteScalar() as string;
+        if (previous == payload) return;
+        if (previous != null)
+        {
+            command.CommandText = "INSERT INTO plan_versions(day,saved_at,payload) VALUES($day,$at,$previous)";
+            command.Parameters.AddWithValue("$at", DateTimeOffset.Now.ToString("O"));
+            command.Parameters.AddWithValue("$previous", previous);
+            command.ExecuteNonQuery();
+        }
         command.CommandText = "INSERT INTO day_plans(day,payload) VALUES($day,$payload) ON CONFLICT(day) DO UPDATE SET payload=excluded.payload";
-        command.Parameters.AddWithValue("$day", day.ToString("yyyy-MM-dd"));
-        command.Parameters.AddWithValue("$payload", System.Text.Json.JsonSerializer.Serialize(plan));
+        command.Parameters.AddWithValue("$payload", payload);
         command.ExecuteNonQuery();
+        command.CommandText = "DELETE FROM plan_versions WHERE day=$day AND id NOT IN (SELECT id FROM plan_versions WHERE day=$day ORDER BY id DESC LIMIT 100)";
+        command.ExecuteNonQuery();
+    }
+
+    public IReadOnlyList<PlanVersion> GetVersions(DateTime day)
+    {
+        using var connection = Open(); using var command = connection.CreateCommand();
+        command.CommandText = "SELECT id,saved_at,payload FROM plan_versions WHERE day=$day ORDER BY id DESC";
+        command.Parameters.AddWithValue("$day", day.ToString("yyyy-MM-dd"));
+        using var reader = command.ExecuteReader();
+        var result = new List<PlanVersion>();
+        while (reader.Read()) result.Add(new(reader.GetInt64(0), DateTimeOffset.Parse(reader.GetString(1)), JsonSerializer.Deserialize<DayPlan>(reader.GetString(2))!));
+        return result;
+    }
+
+    public void SaveDays(DateTime firstDay, DayPlan first, DateTime secondDay, DayPlan second)
+    {
+        if (firstDay.Date == secondDay.Date) throw new ArgumentException("Дні мають відрізнятися.");
+        using var connection = Open(); using var transaction = connection.BeginTransaction();
+        Save(connection, transaction, firstDay, first);
+        Save(connection, transaction, secondDay, second);
+        transaction.Commit();
+    }
+
+    public void Backup(string destination)
+    {
+        if (Path.GetFullPath(destination).Equals(Path.GetFullPath(Path.Combine(DataDirectory, "planner.db")), StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException("Оберіть інший файл для резервної копії.");
+        using var source = Open();
+        using var target = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = destination }.ToString());
+        target.Open(); source.BackupDatabase(target);
+    }
+
+    public void EnsureDailyBackup()
+    {
+        var folder = Path.Combine(DataDirectory, "Backups"); Directory.CreateDirectory(folder);
+        var target = Path.Combine(folder, $"planner-{DateTime.Today:yyyy-MM-dd}.db");
+        if (!File.Exists(target)) Backup(target);
+        // Retention applies only to our own generated daily backup names.
+        foreach (var file in Directory.EnumerateFiles(folder, "planner-????-??-??.db").OrderByDescending(Path.GetFileName).Skip(14)) File.Delete(file);
+    }
+
+    public static IReadOnlyDictionary<DateTime, DayPlan> ReadBackup(string path)
+    {
+        using var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = path, Mode = SqliteOpenMode.ReadOnly }.ToString());
+        connection.Open(); using var command = connection.CreateCommand();
+        command.CommandText = "PRAGMA quick_check";
+        if (command.ExecuteScalar()?.ToString() != "ok") throw new InvalidDataException("Резервна копія пошкоджена.");
+        command.CommandText = "SELECT day,payload FROM day_plans ORDER BY day";
+        using var reader = command.ExecuteReader(); var plans = new Dictionary<DateTime, DayPlan>();
+        while (reader.Read())
+        {
+            if (!DateTime.TryParseExact(reader.GetString(0), "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var date)) throw new InvalidDataException("Невірна дата в резервній копії.");
+            var plan = JsonSerializer.Deserialize<DayPlan>(reader.GetString(1));
+            if (plan?.Items == null || plan.Items.Any(x => x == null || x.Title == null || x.Notes == null || x.Id == null || x.From == null || x.To == null)) throw new InvalidDataException("Невірний формат плану в резервній копії.");
+            plans.Add(date, plan);
+        }
+        return plans;
+    }
+
+    public void ImportDays(IReadOnlyDictionary<DateTime, DayPlan> plans)
+    {
+        using var connection = Open(); using var transaction = connection.BeginTransaction();
+        foreach (var (date, plan) in plans) Save(connection, transaction, date, plan);
+        transaction.Commit();
+    }
+
+    public IReadOnlyList<DateTime> GetPlannedDays()
+    {
+        using var connection = Open(); using var command = connection.CreateCommand();
+        command.CommandText = "SELECT day FROM day_plans UNION SELECT day FROM entries ORDER BY day DESC";
+        using var reader = command.ExecuteReader(); var result = new List<DateTime>();
+        while (reader.Read()) if (DateTime.TryParseExact(reader.GetString(0), "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var day)) result.Add(day);
+        return result;
     }
 
     public string? GetSetting(string name)
@@ -132,3 +235,5 @@ public sealed class PlannerDatabase
         return connection;
     }
 }
+
+public sealed record PlanVersion(long Id, DateTimeOffset SavedAt, DayPlan Plan);

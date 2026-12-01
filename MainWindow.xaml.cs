@@ -14,8 +14,13 @@ public partial class MainWindow : Window
     DateTime day = DateTime.Today;
     bool dark = true;
     double transparency = 65;
+    string search = "";
+    DateTime lastClockMinute = DateTime.MinValue;
+    bool editing;
+    bool planLoaded;
     readonly Dictionary<string, SolidColorBrush> glassBrushes = new();
     readonly StackPanel editors = new();
+    readonly StackPanel overflowItems = new();
     readonly Canvas timeline = new();
     readonly TextBlock warning = new() { TextWrapping = TextWrapping.Wrap, FontSize = 12, Margin = new(0, 12, 0, 0) };
     readonly TextBlock heading = new() { FontSize = 26, FontWeight = FontWeights.SemiBold };
@@ -66,16 +71,21 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
-        Icon = System.Windows.Media.Imaging.BitmapFrame.Create(new Uri("pack://application:,,,/Assets/App.ico"));
+        PreviewKeyDown += PlannerKeyDown;
+        Icon = System.Windows.Media.Imaging.BitmapFrame.Create(new Uri("pack://application:,,,/DailyPlanner;component/Assets/App.ico"));
         dark = database.GetSetting("theme") != "light";
+        Topmost = database.GetSetting("topmost") == "true";
         if (double.TryParse(database.GetSetting("transparency"), NumberStyles.Float, CultureInfo.InvariantCulture, out double savedTransparency)) transparency = Math.Clamp(savedTransparency, 0, 95);
         calendarScroll.Content = timeline;
-        datePicker.SelectedDateChanged += (_, _) => { if (datePicker.SelectedDate is DateTime next && next.Date != day) { Persist(); day = next.Date; plan = database.LoadDay(day); BuildEditors(); Replan(); } };
-        Loaded += (_, _) => { plan = database.LoadDay(day); BuildWindow(); Replan(); };
+        datePicker.SelectedDateChanged += (_, _) => { if (datePicker.SelectedDate is DateTime next && next.Date != day) { if (!Persist()) { datePicker.SelectedDate = day; return; } var nextPlan = database.LoadDay(next); day = next.Date; plan = nextPlan; BuildEditors(); Replan(true); } };
+        Loaded += (_, _) => { plan = database.LoadDay(day); planLoaded = true; BuildWindow(); Replan(true); try { database.EnsureDailyBackup(); } catch (Exception e) when (e is System.IO.IOException or UnauthorizedAccessException or Microsoft.Data.Sqlite.SqliteException) { status.Text = "Не вдалося створити резервну копію: " + e.Message; } };
         calendarScroll.SizeChanged += (_, _) => DrawCalendar();
-        timer.Tick += (_, _) => { if (day == DateTime.Today) Replan(); };
+        timer.Tick += (_, _) => {
+            var minute = new DateTime(DateTime.Now.Year, DateTime.Now.Month, DateTime.Now.Day, DateTime.Now.Hour, DateTime.Now.Minute, 0);
+            if (day == DateTime.Today && minute != lastClockMinute && !editing && Mouse.LeftButton != MouseButtonState.Pressed && !IsKeyboardFocusWithinField()) { lastClockMinute = minute; Replan(true); }
+        };
         timer.Start();
-        Closing += (_, _) => { timer.Stop(); Persist(); };
+        Closing += (_, e) => { if (!Persist()) { e.Cancel = true; MessageBox.Show(this, "Зміни не збережені. Перевірте доступ до диска й спробуйте ще раз.", "Не вдалося зберегти", MessageBoxButton.OK, MessageBoxImage.Warning); return; } timer.Stop(); };
     }
 
     TextBlock Text(string value, double size = 14) => new() { Text = value, FontSize = size, Foreground = Ink, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center, Effect = dark ? new System.Windows.Media.Effects.DropShadowEffect { BlurRadius = 4, ShadowDepth = 1, Opacity = .7 } : null };
@@ -132,11 +142,14 @@ public partial class MainWindow : Window
         nav.Children.Add(datePicker); nav.Children.Add(Button("›", () => datePicker.SelectedDate = day.AddDays(1)));
         nav.Children.Add(Button("Сьогодні", () => datePicker.SelectedDate = DateTime.Today, true));
         nav.Children.Add(Button("Завтра", () => datePicker.SelectedDate = DateTime.Today.AddDays(1)));
+        nav.Children.Add(Button("Зараз", () => { datePicker.SelectedDate = DateTime.Today; calendarScroll.ScrollToVerticalOffset(Math.Max(0, Y(DateTime.Now.Hour * 60 + DateTime.Now.Minute) - 30)); }));
         nav.Children.Add(Button(dark ? "Світла тема" : "Темна тема", () => { dark = !dark; database.SetSetting("theme", dark ? "dark" : "light"); BuildWindow(); DrawCalendar(); }));
         Button? appearance = null;
         appearance = Button("☰ Вигляд", () => ShowAppearanceMenu(appearance!));
         appearance.ToolTip = "Меню вигляду та прозорості";
         nav.Children.Add(appearance);
+        Button? tools = null;
+        tools = Button("⋯", () => ShowToolsMenu(tools!)); tools.ToolTip = "Історія, резервна копія та збережені дні"; nav.Children.Add(tools);
         var minimize = Button("—", () => WindowState = WindowState.Minimized); minimize.ToolTip = "Згорнути";
         var maximize = Button("□", ToggleMaximize); maximize.ToolTip = "Розгорнути / відновити";
         var close = Button("×", Close, true); close.ToolTip = "Закрити";
@@ -181,9 +194,18 @@ public partial class MainWindow : Window
         foreach (var item in plan.Items.Where(x => x.Meeting).ToList()) AddEditor(item);
         editors.Children.Add(Button("＋ Додати нараду", () => NewItem(true)));
         editors.Children.Add(new Border { Height = 22 }); editors.Children.Add(Text("Задачі на сьогодні", 19));
-        foreach (var item in plan.Items.Where(x => !x.Meeting).ToList()) AddEditor(item);
+        var find = new TextBox { Name = "TaskSearch", Text = search, MinHeight = 32, Margin = new(0, 8, 0, 4), ToolTip = "Пошук у назвах і нотатках · Ctrl+F" };
+        System.Windows.Automation.AutomationProperties.SetName(find, "Пошук задач");
+        editors.Children.Add(Text("Пошук", 12)); editors.Children.Add(find);
+        var taskRows = new StackPanel { Name = "TaskRows" }; editors.Children.Add(taskRows);
+        void FillTasks() {
+            taskRows.Children.Clear();
+            foreach (var item in plan.Items.Where(x => !x.Meeting && (x.Title.Contains(search, StringComparison.CurrentCultureIgnoreCase) || x.Notes.Contains(search, StringComparison.CurrentCultureIgnoreCase))).OrderBy(x => x.Done)) AddEditor(item, taskRows);
+        }
+        find.TextChanged += (_, _) => { search = find.Text; FillTasks(); }; FillTasks();
         editors.Children.Add(Button("＋ Додати задачу", () => NewItem(false)));
         editors.Children.Add(Button("Оновити розклад", () => { Keyboard.ClearFocus(); Persist(); Replan(); }, true));
+        editors.Children.Add(overflowItems); UpdateOverflow();
         status.Foreground = Muted; editors.Children.Add(status);
     }
 
@@ -192,7 +214,7 @@ public partial class MainWindow : Window
         var item = new WorkItem { Meeting = meeting, Title = meeting ? "Нарада" : "", From = meeting ? "10:00" : "", To = meeting ? "10:30" : "" };
         if (EditItem(item)) { plan.Items.Add(item); Persist(); BuildEditors(); Replan(); }
     }
-    void AddEditor(WorkItem item)
+    void AddEditor(WorkItem item, Panel? target = null)
     {
         var row = new Grid { Margin = new(0, 0, 0, 0) };
         row.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
@@ -206,12 +228,14 @@ public partial class MainWindow : Window
         var delete = Button(item.Done ? "↶" : "×", () => { if (item.Done) item.Done = false; else plan.Items.Remove(item); Persist(); BuildEditors(); Replan(); }, true);
         Grid.SetColumn(delete, 2); row.Children.Add(delete);
         var compact = Card(row, new(10, 8, 6, 8)); compact.Margin = new(0, 7, 0, 0); compact.BorderBrush = Brush(item.Priority == "Високий" ? "#99E7D6E0" : "#997FA88A");
-        compact.Background = Glass(item.Priority == "Високий" ? "#38E7D6E0" : "#347FA88A"); editors.Children.Add(compact);
+        compact.Background = Glass(item.Priority == "Високий" ? "#38E7D6E0" : "#347FA88A"); (target ?? editors).Children.Add(compact);
+        compact.ContextMenu = ItemMenu(item);
+        compact.ToolTip = string.IsNullOrWhiteSpace(item.Notes) ? item.Title : item.Title + "\n" + item.Notes;
     }
 
     bool EditItem(WorkItem item)
     {
-        var window = new Window { Owner = this, Title = item.Meeting ? "Нарада" : "Редагування задачі", Width = 440, Height = 480, WindowStartupLocation = WindowStartupLocation.CenterOwner, Background = Brush(dark ? "#25272B" : "#F7EEF4"), Foreground = Ink, ResizeMode = ResizeMode.NoResize };
+        var window = new Window { Owner = this, Title = item.Meeting ? "Нарада" : "Редагування задачі", Width = 460, Height = 620, WindowStartupLocation = WindowStartupLocation.CenterOwner, Background = Brush(dark ? "#25272B" : "#F7EEF4"), Foreground = Ink, MinHeight = 420, MinWidth = 400 };
         var p = new StackPanel();
         var title = new TextBox { Text = item.Title, MinHeight = 38 };
         var duration = new TextBox { Text = item.Duration.ToString(), MinHeight = 38 };
@@ -219,7 +243,14 @@ public partial class MainWindow : Window
         var fromBox = new TextBox { Text = item.From, MinHeight = 38 };
         var toBox = new TextBox { Text = item.To, MinHeight = 38 };
         p.Children.Add(Labeled("Назва", title));
-        title.LostKeyboardFocus += (_, _) => { if (item.Title.Length == 0 && !item.Meeting) { duration.Text = PlannerEngine.Estimate(title.Text).ToString(); priorities.SelectedItem = PlannerEngine.Priority(title.Text); } };
+        bool suggested = false;
+        title.LostKeyboardFocus += (_, _) => {
+            if (!suggested && item.Title.Length == 0 && !item.Meeting && !string.IsNullOrWhiteSpace(title.Text)) {
+                suggested = true;
+                if (duration.Text == item.Duration.ToString()) duration.Text = PlannerEngine.Estimate(title.Text).ToString();
+                if (priorities.SelectedItem?.ToString() == item.Priority) priorities.SelectedItem = PlannerEngine.Priority(title.Text);
+            }
+        };
         if (!item.Meeting)
         {
             p.Children.Add(Labeled("Тривалість, хв", duration)); p.Children.Add(Labeled("Пріоритет", priorities));
@@ -228,23 +259,40 @@ public partial class MainWindow : Window
         var from = Labeled("Час початку", fromBox); var to = Labeled("Час завершення", toBox); Grid.SetColumn(to, 1); times.Children.Add(from); times.Children.Add(to); p.Children.Add(times);
         fromBox.ToolTip = "Залиште порожнім для автоматичного розміщення";
         toBox.ToolTip = fromBox.ToolTip;
+        var notes = new TextBox { Text = item.Notes, AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, MinHeight = 72, MaxHeight = 180, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        p.Children.Add(Labeled("Нотатки", notes));
         var error = Text("", 12); p.Children.Add(error);
         p.Children.Add(Button("Зберегти", () => {
             int d = item.Duration;
-            if (string.IsNullOrWhiteSpace(title.Text) || (!item.Meeting && (!int.TryParse(duration.Text, out d) || d <= 0))) { error.Text = "Вкажіть назву й додатну тривалість."; return; }
+            if (string.IsNullOrWhiteSpace(title.Text) || (!item.Meeting && (!int.TryParse(duration.Text, out d) || d <= 0 || d > 1440))) { error.Text = "Вкажіть назву й тривалість від 1 до 1440 хв."; return; }
             if ((fromBox.Text.Length > 0 || toBox.Text.Length > 0 || item.Meeting) && (PlannerEngine.Minutes(fromBox.Text) is not int a || PlannerEngine.Minutes(toBox.Text) is not int b || b <= a)) { error.Text = "Вкажіть коректні початок і завершення (09:00)."; return; }
-            item.Title = title.Text.Trim(); item.Duration = d; item.Priority = priorities.SelectedItem?.ToString() ?? "Середній"; item.From = fromBox.Text.Trim(); item.To = toBox.Text.Trim(); item.Pinned = null; window.DialogResult = true;
+            if (PlannerEngine.Minutes(fromBox.Text) is int fromMinute && PlannerEngine.Minutes(toBox.Text) is int toMinute) d = toMinute - fromMinute;
+            item.Title = title.Text.Trim(); item.Notes = notes.Text.Trim(); item.Duration = d; item.Priority = priorities.SelectedItem?.ToString() ?? "Середній"; item.From = fromBox.Text.Trim(); item.To = toBox.Text.Trim(); item.Pinned = null; window.DialogResult = true;
         }, true));
-        p.Margin = new(22); window.Content = p;
-        return window.ShowDialog() == true;
+        p.Margin = new(22); window.Content = new ScrollViewer { Content = p, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        editing = true;
+        try { return window.ShowDialog() == true; } finally { editing = false; }
     }
 
-    void Persist() { database.SaveDay(day, plan); status.Text = ""; }
-    void Replan()
+    bool Persist()
     {
-        schedule = PlannerEngine.Build(plan, day, DateTime.Now); Persist(); DrawCalendar();
-        warning.Text = string.Join("\n", schedule.Problems);
-        if (schedule.Unplaced.Count > 0) warning.Text += "\nЧасу для всіх задач мало: " + string.Join(", ", schedule.Unplaced.Select(x => x.Title)) + ". Перенесіть їх на завтра або зменште тривалість.";
+        if (!planLoaded) return true;
+        try { database.SaveDay(day, plan); status.Text = ""; return true; }
+        catch (Exception e) when (e is System.IO.IOException or UnauthorizedAccessException or Microsoft.Data.Sqlite.SqliteException)
+        { status.Text = "Не збережено: " + e.Message; return false; }
+    }
+    void Replan(bool keepReservations = false)
+    {
+        schedule = PlannerEngine.Build(plan, day, DateTime.Now, keepReservations);
+        plan.Reservations = schedule.Blocks.Where(x => !x.Item.Meeting).Select(x => new TimeReservation(x.Item.Id, x.Start, x.End)).ToList();
+        Persist(); DrawCalendar();
+        var budget = PlannerEngine.Budget(plan, schedule, day, DateTime.Now);
+        warning.Text = string.Join("\n", schedule.Problems.Take(3));
+        if (schedule.Problems.Count > 3) warning.Text += $"\nЩе повідомлень: {schedule.Problems.Count - 3}. Перевірте задані інтервали.";
+        if (schedule.Unplaced.Count > 0) warning.Text += $"\nНе розміщено: {schedule.Unplaced.Count}. Вільно {budget.FreeMinutes} хв; найбільший проміжок — {budget.LongestGap} хв. Список і перенесення — ліворуч.";
+        else if (plan.Items.Any(x => !x.Done)) warning.Text += $"\nВільно {budget.FreeMinutes} хв · найбільший проміжок {budget.LongestGap} хв";
+        warning.Text = warning.Text.Trim();
+        UpdateOverflow();
     }
 
     double Y(int t)
@@ -263,13 +311,20 @@ public partial class MainWindow : Window
         timeline.Children.Clear(); int start = PlannerEngine.Minutes(plan.Start) ?? 540, end = PlannerEngine.Minutes(plan.End) ?? 1080;
         if (end <= start) return;
         double width = Math.Max(250, calendarScroll.ActualWidth - 12);
+        var visible = schedule.Blocks.Where(x => x.End > start && x.Start < end).ToList();
+        var cards = CalendarLayout.Arrange(visible).Select(lane => {
+            var card = CreateCalendarCard(lane.Block, (width - 58) / lane.Columns - 6);
+            card.Measure(new Size(card.Width, double.PositiveInfinity));
+            return (lane, card, requiredHeight: Math.Max(80, card.DesiredSize.Height));
+        }).ToList();
         var points = new SortedSet<int> { start, end }; for (int t = start; t <= end; t += 30) points.Add(t);
         foreach (var b in schedule.Blocks) { points.Add(Math.Clamp(b.Start, start, end)); points.Add(Math.Clamp(b.End, start, end)); }
         axis = points.Select(t => (t, 0d)).ToList();
         for (int i = 1; i < axis.Count; i++)
         {
             var (t, _) = axis[i]; double y = axis[i - 1].y + Math.Max(15, (t - axis[i - 1].time) * 2.5);
-            foreach (var block in schedule.Blocks.Where(x => x.End == t && x.Start >= start)) y = Math.Max(y, YKnown(block.Start, i) + 82 + Math.Ceiling(block.Item.Title.Length / Math.Max(10, (width - 310) / 9)) * 22);
+            foreach (var entry in cards.Where(x => Math.Min(end, x.lane.Block.End) == t))
+                y = Math.Max(y, YKnown(Math.Max(start, entry.lane.Block.Start), i) + entry.requiredHeight + 12);
             axis[i] = (t, y);
         }
         double YKnown(int t, int count) { for (int j = 0; j < count; j++) if (axis[j].time == t) return axis[j].y; return 0; }
@@ -280,27 +335,12 @@ public partial class MainWindow : Window
             var line = new Border { Height = 1, Width = width - 52, Background = Brush(dark ? "#39343E" : "#CEBFCB") }; Canvas.SetLeft(line, 50); Canvas.SetTop(line, Y(t) + 4); timeline.Children.Add(line);
         }
         if ((end - start) % 30 != 0) { var last = Text(PlannerEngine.Clock(end), 11); Canvas.SetTop(last, Y(end)); timeline.Children.Add(last); }
-        var visible = schedule.Blocks.Where(x => x.End > start && x.Start < end).ToList();
-        foreach (var block in visible)
+        foreach (var entry in cards)
         {
-            var item = block.Item; var body = new StackPanel(); var row = new DockPanel();
-            body.Children.Add(Text(item.Title, 17));
-            body.Children.Add(Text($"{PlannerEngine.Clock(block.Start)}–{PlannerEngine.Clock(block.End)} · {block.End - block.Start} хв · {(item.Meeting ? "Нарада" : item.Priority)}", 12));
-            if (!item.Meeting)
-            {
-                var buttons = new WrapPanel();
-                buttons.Children.Add(Button("✓ Виконано", () => Finish(item, block)));
-                buttons.Children.Add(Button("Ще часу", () => { var value = Ask("Додатково хвилин", "10"); if (int.TryParse(value, out int n) && n > 0) { item.Duration += n; item.From = ""; item.To = ""; item.Pinned = null; Persist(); BuildEditors(); Replan(); } }, true));
-                if (width > 530) { DockPanel.SetDock(buttons, Dock.Right); buttons.VerticalAlignment = VerticalAlignment.Center; buttons.Margin = new(12, 0, 0, 0); row.Children.Add(buttons); }
-                else body.Children.Add(buttons);
-            }
-            var overlaps = visible.Where(b => b.Start < block.End && b.End > block.Start).ToList(); int columns = Math.Max(1, overlaps.Count); int column = overlaps.IndexOf(block);
-            double cardWidth = (width - 58) / columns - 4;
-            row.Children.Add(body);
-            var card = Card(row, new(12)); card.Background = Glass(dark ? (item.Meeting ? "#3823292D" : item.Priority == "Високий" ? "#55E7D6E0" : "#487FA88A") : (item.Meeting ? "#48FFFFFF" : item.Priority == "Високий" ? "#65E7D6E0" : "#657FA88A"));
-            card.BorderBrush = Brush(item.Priority == "Високий" ? "#A0E7D6E0" : "#907FA88A");
-            card.Width = Math.Max(110, cardWidth); card.MinHeight = 80; card.Height = Math.Max(80, Y(Math.Min(end, block.End)) - Y(Math.Max(start, block.Start)) - 6);
-            Canvas.SetTop(card, Y(Math.Max(start, block.Start)) + 5); Canvas.SetLeft(card, 54 + column * (cardWidth + 4));
+            var block = entry.lane.Block; var item = block.Item; var card = entry.card;
+            card.Height = Y(Math.Min(end, block.End)) - Y(Math.Max(start, block.Start)) - 12;
+            Canvas.SetTop(card, Y(Math.Max(start, block.Start)) + 6);
+            Canvas.SetLeft(card, 54 + entry.lane.Column * ((width - 58) / entry.lane.Columns));
             card.ToolTip = item.Title + "\nПеретягніть для зміни часу. Подвійний клік — редагування.";
             Point origin = new(); bool armed = false;
             card.PreviewMouseLeftButtonDown += (_, e) => {
@@ -318,9 +358,31 @@ public partial class MainWindow : Window
         summary.Text = $"Календар · {plan.Start}–{plan.End} · {schedule.Blocks.Count(x => !x.Item.Meeting)} задач · виконано {plan.Items.Count(x => x.Done)}";
         // Completed work remains in history, without occupying future free time.
         double bottom = timeline.Height;
-        foreach (var done in plan.Items.Where(x => x.Done)) { var t = Text($"✓ {done.Title} · {done.Actual} хв фактично", 12); t.MaxWidth = width - 60; Canvas.SetTop(t, bottom); Canvas.SetLeft(t, 54); timeline.Children.Add(t); bottom += 45; } timeline.Height = bottom;
+        foreach (var done in plan.Items.Where(x => x.Done)) { var t = Text($"✓ {done.Title} · {done.Actual} хв фактично", 12); t.Width = width - 60; t.Measure(new Size(t.Width, double.PositiveInfinity)); Canvas.SetTop(t, bottom); Canvas.SetLeft(t, 54); timeline.Children.Add(t); bottom += t.DesiredSize.Height + 16; } timeline.Height = bottom;
         if (day == DateTime.Today && DateTime.Now.Hour * 60 + DateTime.Now.Minute >= start && DateTime.Now.Hour * 60 + DateTime.Now.Minute <= end)
         { var now = new Border { Width = width - 50, Height = 2, Background = Brush("#E7D6E0") }; Canvas.SetTop(now, Y(DateTime.Now.Hour * 60 + DateTime.Now.Minute)); Canvas.SetLeft(now, 50); timeline.Children.Add(now); }
+    }
+
+    Border CreateCalendarCard(TimeBlock block, double width)
+    {
+        var item = block.Item;
+        var body = new StackPanel();
+        body.Children.Add(Text(item.Title, 16));
+        body.Children.Add(Text($"{PlannerEngine.Clock(block.Start)}–{PlannerEngine.Clock(block.End)} · {block.End - block.Start} хв · {(item.Meeting ? "Нарада" : item.Priority)}", 12));
+        if (!item.Meeting)
+        {
+            var buttons = new WrapPanel { Margin = new(0, 6, 0, 0) };
+            buttons.Children.Add(Button("✓ Виконано", () => Finish(item, block)));
+            buttons.Children.Add(Button("Ще часу", () => {
+                var value = Ask("Додатково хвилин", "10");
+                if (int.TryParse(value, out int n) && n > 0 && n <= 1440) { item.Duration += n; item.From = ""; item.To = ""; item.Pinned = null; Persist(); BuildEditors(); Replan(); }
+            }, true)); body.Children.Add(buttons);
+        }
+        var card = Card(body, new(12)); card.Width = Math.Max(55, width);
+        card.Background = Glass(dark ? (item.Meeting ? "#3823292D" : item.Priority == "Високий" ? "#55E7D6E0" : item.Priority == "Низький" ? "#303F5548" : "#487FA88A") : (item.Meeting ? "#48FFFFFF" : item.Priority == "Високий" ? "#65E7D6E0" : "#657FA88A"));
+        card.BorderBrush = Brush(item.Priority == "Високий" ? "#A0E7D6E0" : "#907FA88A");
+        if (!item.Id.StartsWith("pause-")) card.ContextMenu = ItemMenu(item);
+        return card;
     }
 
     void CalendarDrop(object sender, DragEventArgs e)
@@ -332,11 +394,16 @@ public partial class MainWindow : Window
         int floor = day == DateTime.Today ? Math.Max(start, DateTime.Now.Hour * 60 + DateTime.Now.Minute) : start;
         at = Math.Max(floor, at);
         if (at + item.Duration > end || schedule.Blocks.Any(x => x.Item.Id != item.Id && x.Item.Meeting && at < x.End && at + item.Duration > x.Start)) { status.Text = "Сюди не вміщується: перетин із нарадою або кінець дня."; return; }
-        var oldFrom = item.From; var oldTo = item.To; var oldPinned = item.Pinned;
-        item.From = ""; item.To = ""; item.Pinned = at;
-        if (item.Meeting) { item.From = PlannerEngine.Clock(at); item.To = PlannerEngine.Clock(at + item.Duration); }
-        foreach (var other in plan.Items.Where(x => x != item && !x.Meeting && x.Pinned.HasValue && x.Pinned < at + item.Duration && x.Pinned + x.Duration > at)) other.Pinned = null;
-        Replan(); BuildEditors(); status.Text = $"«{item.Title}» перенесено на {PlannerEngine.Clock(at)}; інші задачі перераховано.";
+        var candidate = System.Text.Json.JsonSerializer.Deserialize<DayPlan>(System.Text.Json.JsonSerializer.Serialize(plan))!;
+        var moved = candidate.Items.Single(x => x.Id == id);
+        moved.From = ""; moved.To = ""; moved.Pinned = at;
+        if (moved.Meeting) { moved.From = PlannerEngine.Clock(at); moved.To = PlannerEngine.Clock(at + moved.Duration); }
+        foreach (var other in candidate.Items.Where(x => x.Id != id && !x.Meeting && x.Pinned.HasValue && x.Pinned < at + moved.Duration && x.Pinned + x.Duration > at)) other.Pinned = null;
+        var preview = PlannerEngine.Build(candidate, day, DateTime.Now);
+        if (!preview.Blocks.Any(x => x.Item.Id == id && x.Start == at) || (moved.Meeting && preview.Unplaced.Any(x => x.From.Length > 0 && !schedule.Unplaced.Any(y => y.Id == x.Id))))
+        { status.Text = "Цей час зайнятий справою з фіксованим інтервалом. Зміни не застосовано."; return; }
+        plan = candidate;
+        Replan(); BuildEditors(); status.Text = $"«{moved.Title}» → {PlannerEngine.Clock(at)}. Інші задачі перераховано.";
     }
     string? Ask(string title, string initial)
     {
@@ -347,7 +414,7 @@ public partial class MainWindow : Window
     {
         var value = Ask("Фактична тривалість, хв", item.Duration.ToString());
         if (!int.TryParse(value, out int n) || n <= 0) return;
-        item.Done = true; item.Actual = n; Persist(); BuildEditors(); Replan();
+        item.Done = true; item.Actual = n; item.CompletedAt = DateTimeOffset.Now; Persist(); BuildEditors(); Replan();
     }
     void EditDialog(WorkItem item)
     {
